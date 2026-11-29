@@ -120,11 +120,16 @@ export async function getAggregatedDashboardData(user, query = {}) {
       .map((id) => new mongoose.Types.ObjectId(id));
     const allMemberIds = Array.from(new Set([...memberObjIds, ...teamMemberIds]));
 
+    const userObjId = mongoose.Types.ObjectId.isValid(String(userId))
+      ? new mongoose.Types.ObjectId(String(userId))
+      : null;
+    const allApproverIds = userObjId ? [userObjId, String(userId), ...allMemberIds] : allMemberIds;
+
     // Manager sees tasks assigned to themselves or their team members (subordinates),
-    // and unassigned tasks created by their team. Tasks assigned to superior managers
-    // or external users outside this manager's team must never appear on their dashboard.
+    // tasks where manager or team members are approvers, and unassigned tasks created by their team.
     baseScope.$or = [
       { assignedTo: { $in: allMemberIds } },
+      { approvers: { $in: allApproverIds } },
       {
         $and: [
           { createdBy: { $in: allMemberIds } },
@@ -148,6 +153,7 @@ export async function getAggregatedDashboardData(user, query = {}) {
     baseScope.$or = [
       { assignedTo: { $in: allUserIds } },
       { createdBy: { $in: allUserIds } },
+      { approvers: { $in: allUserIds } },
     ];
   } else {
     // Individual role
@@ -158,6 +164,7 @@ export async function getAggregatedDashboardData(user, query = {}) {
     baseScope.$or = [
       { assignedTo: { $in: allUserIds } },
       { createdBy: { $in: allUserIds } },
+      { approvers: { $in: allUserIds } },
     ];
   }
 
@@ -412,6 +419,11 @@ export async function getAggregatedDashboardData(user, query = {}) {
               completedDate: 1,
               progress: 1,
               taskType: 1,
+              isApprovalTask: 1,
+              approvalStatus: 1,
+              approvalMode: 1,
+              approvers: 1,
+              createdBy: 1,
               isRisk: 1,
               tags: 1,
               subtasks: 1,
@@ -880,7 +892,16 @@ export async function getAggregatedDashboardData(user, query = {}) {
       status: (t.status || "OPEN").toUpperCase(),
       priority: (t.priority || "medium").toLowerCase(),
       progress: t.progress || 0,
-      taskType: t.taskType || "regular",
+      taskType: t.taskType || (t.isApprovalTask ? "approval" : "regular"),
+      isApprovalTask: Boolean(
+        t.isApprovalTask === true ||
+        t.isApprovalTask === "true" ||
+        String(t.taskType || "").toLowerCase() === "approval"
+      ),
+      approvalStatus: t.approvalStatus,
+      approvalMode: t.approvalMode || "any",
+      approvers: Array.isArray(t.approvers) ? t.approvers.map(String) : [],
+      createdBy: t.createdBy ? String(t.createdBy) : null,
       isPastDue,
       isDueToday,
       isRisk: !!t.isRisk,

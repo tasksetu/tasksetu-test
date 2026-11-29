@@ -162,7 +162,13 @@ const approvalTask = {
   taskType: 'approval',
   isApprovalTask: true,
   priority: 'high',
-  autoApproveAfter: new Date(Date.now() + 2 * 86400000),
+  dueDate: new Date('2026-11-20T18:00:00Z'),
+  autoApproveAfter: new Date('2026-11-22T18:00:00Z'),
+  approvalMode: 'all',
+  approvers: [
+    { id: sampleDigestUser.id, name: 'Aichchhik Das', email: 'aichchhik@example.com' },
+    { id: 'user_2', name: 'Nitesh Admin', email: 'nitesh@example.com' }
+  ],
   status: 'PENDING',
   createdAt: new Date()
 };
@@ -178,6 +184,14 @@ checkHtmlHealth(approvalHtml, 'Approval Required Email');
 assert(approvalHtml.includes('Approval Required'), 'Header says Approval Required');
 assert(approvalHtml.includes('Approval for Admin Role Elevation'), 'Approval title shown');
 assert(approvalHtml.includes('Nitesh Admin'), 'Requester name shown');
+assert(approvalHtml.includes('Sent By'), 'Sent By field label shown');
+assert(approvalHtml.includes('Due Date &amp; Time') || approvalHtml.includes('Due Date & Time'), 'Due Date & Time field label shown');
+assert(approvalHtml.includes('Approval Deadline'), 'Approval Deadline field label shown');
+assert(approvalHtml.includes('Approval Mode'), 'Approval Mode field label shown');
+assert(approvalHtml.includes('Approvers (2)'), 'Approvers count header shown');
+assert(approvalHtml.includes('background-color:#2563EB'), 'Current user circle has blue background (#2563EB)');
+assert(approvalHtml.includes('background-color:#FFFFFF'), 'Other approver circle has empty/white background (#FFFFFF)');
+assert(approvalHtml.includes('border:2px solid #94A3B8'), 'Other approver circle has #94A3B8 border');
 assert(approvalHtml.includes('Approve') && approvalHtml.includes('Reject'), 'Contains Approve and Reject buttons');
 assert(approvalHtml.includes('action=approve'), 'Approve button links with action=approve');
 assert(approvalHtml.includes('action=reject'), 'Reject button links with action=reject');
@@ -298,6 +312,47 @@ checkHtmlHealth(completedHtml, 'Task Completed Notification Email');
 assert(completedHtml.includes('Task Completed'), 'Header says Task Completed');
 assert(completedHtml.includes('View Completed Task'), 'CTA is View Completed Task');
 
+// ── TEST 9B: Approval Requested Generic Notification Email ──────────────────
+console.log('\n--- 9B. Testing Approval Notification Email (Generic with Approval Event) ---');
+const genericApprovalNotif = {
+  title: 'Approval Required: Aprrval task to check the email',
+  message: 'Your approval is required for task: "Aprrval task to check the email". Please review and approve or reject.',
+  priority: 'urgent',
+  trigger_event: 'approval_requested',
+  related_entity: { entity_id: 'task_appr_808' },
+  approvalDetails: {
+    senderName: 'Golu Org Admin',
+    dueDate: new Date('2026-11-20T18:00:00Z'),
+    deadline: new Date('2026-11-21T18:00:00Z'),
+    approvalMode: 'all',
+    approvers: [
+      { id: sampleDigestUser.id, name: 'Aichchhik Das', email: 'aichchhik@example.com' },
+      { id: 'user_manager_2', name: 'Golu Manager', email: 'golu@example.com' }
+    ]
+  }
+};
+
+const genericApprovalHtml = renderGenericNotificationEmail({
+  notification: genericApprovalNotif,
+  user: sampleDigestUser,
+  role: 'manager',
+  baseUrl
+});
+
+checkHtmlHealth(genericApprovalHtml, 'Approval Notification Email');
+assert(genericApprovalHtml.includes('Approval Details'), 'Shows Approval Details card');
+assert(genericApprovalHtml.includes('Sent By'), 'Shows Sent By label');
+assert(genericApprovalHtml.includes('Golu Org Admin'), 'Shows sender name');
+assert(genericApprovalHtml.includes('Due Date &amp; Time') || genericApprovalHtml.includes('Due Date & Time'), 'Shows Due Date & Time');
+assert(genericApprovalHtml.includes('Approval Deadline'), 'Shows Approval Deadline');
+assert(genericApprovalHtml.includes('All Approvers Must Approve'), 'Shows formatted approval mode');
+assert(genericApprovalHtml.includes('Approvers (2)'), 'Shows approvers count header');
+assert(genericApprovalHtml.includes('background-color:#2563EB'), 'Current recipient user circle has blue background (#2563EB)');
+assert(genericApprovalHtml.includes('background-color:#FFFFFF'), 'Other approver circle has empty/white background (#FFFFFF)');
+assert(!genericApprovalHtml.includes('&amp;bull;'), 'No double-escaped &amp;bull; in output');
+assert(!genericApprovalHtml.includes('TaskSetu &bull;'), 'Hero subtitle uses unicode bullet, not literal &bull;');
+assert(genericApprovalHtml.includes('Approve') && genericApprovalHtml.includes('Reject'), 'Includes Approve and Reject buttons');
+
 // ── TEST 10: Final Missed Task Alert ────────────────────────────────────────
 console.log('\n--- 10. Testing Final Missed Task Alert ---');
 const missedHtml = renderMissedTaskEmail({
@@ -337,8 +392,9 @@ fs.writeFileSync(path.join(outputDir, '5_task_change_request.html'), changeReqHt
 fs.writeFileSync(path.join(outputDir, '6_task_change_approved.html'), decisionApprovedHtml);
 fs.writeFileSync(path.join(outputDir, '7_task_due_today.html'), dueTodayHtml);
 fs.writeFileSync(path.join(outputDir, '8_task_comment.html'), commentHtml);
+fs.writeFileSync(path.join(outputDir, '9_generic_approval_notification.html'), genericApprovalHtml);
 
-console.log(`\n📁 Saved 8 HTML preview files to: ${outputDir}`);
+console.log(`\n📁 Saved 9 HTML preview files to: ${outputDir}`);
 console.log('='.repeat(70));
 console.log(`🎉 ALL ${passedTests} TESTS PASSED OUT OF ${totalTests}!`);
 console.log('='.repeat(70));

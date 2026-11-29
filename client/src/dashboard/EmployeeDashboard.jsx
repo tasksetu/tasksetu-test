@@ -184,33 +184,39 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
     tasks.forEach((t) => {
       const s = normalizeStatus(t.status);
       const isDone = ["DONE", "COMPLETED", "CANCELLED", "REJECTED"].includes(s);
-      const isOnHold =
-        ["ONHOLD", "ON_HOLD", "HOLD", "WAITING", "PENDING", "APPROVAL", "UNDER_REVIEW"].includes(s) ||
-        t.taskType === "approval" ||
-        t.isApprovalTask;
+      const isApproval =
+        !isDone &&
+        (t.isApprovalTask === true ||
+          t.isApprovalTask === "true" ||
+          String(t.taskType || "").toLowerCase() === "approval" ||
+          s === "APPROVAL" ||
+          s === "UNDER_REVIEW");
+
       const overdue = isTaskOverdue(t);
       const dueToday = isTaskDueToday(t);
 
-      // Waiting: Tasks that are On Hold, Pending, or Waiting for approval/action
-      if (!isDone && isOnHold) {
+      // Approval tab: ONLY true approval tasks!
+      if (isApproval) {
         waitingList.push(t);
-      }
+      } else {
+        const isOnHold = ["ONHOLD", "ON_HOLD", "HOLD", "WAITING"].includes(s);
 
-      // Overdue: Only active tasks (not done, not on hold)
-      if (overdue && !isDone && !isOnHold) {
-        overdueList.push(t);
-      }
+        // Overdue: Only active tasks (not done, not on hold)
+        if (overdue && !isDone && !isOnHold) {
+          overdueList.push(t);
+        }
 
-      // Today Focus: Strictly active tasks due today (not done, not on hold)
-      if (!isDone && !isOnHold && dueToday) {
-        todayList.push(t);
-      }
+        // Today Focus: Strictly active tasks due today (not done, not on hold)
+        if (!isDone && !isOnHold && dueToday) {
+          todayList.push(t);
+        }
 
-      // Upcoming: Future due date and active (not done, not on hold)
-      if (!isDone && !isOnHold && !overdue && !dueToday && t.dueDate && t.dueDate !== "No due date") {
-        const d = new Date(t.dueDate);
-        if (!isNaN(d.getTime()) && d > now) {
-          upcomingList.push(t);
+        // Upcoming: Future due date and active (not done, not on hold)
+        if (!isDone && !isOnHold && !overdue && !dueToday && t.dueDate && t.dueDate !== "No due date") {
+          const d = new Date(t.dueDate);
+          if (!isNaN(d.getTime()) && d > now) {
+            upcomingList.push(t);
+          }
         }
       }
     });
@@ -1062,7 +1068,7 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
                   : "bg-white border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
               }`}
             >
-              Waiting ({todayFocusLists.waitingList.length})
+              Approval ({todayFocusLists.waitingList.length})
             </button>
           </div>
         </div>
@@ -1070,7 +1076,7 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
         {/* Task Rows List */}
         {activeFocusTasks.length > 0 ? (
           <div className="divide-y divide-gray-100 mt-1">
-            {activeFocusTasks.slice(0, 8).map((task) => {
+            {activeFocusTasks.slice(0, 8).map((task, index) => {
               const taskId = task._id || task.id;
               const isDone = ["DONE", "COMPLETED"].includes(normalizeStatus(task.status));
               const isCancelled = ["CANCELLED", "REJECTED"].includes(normalizeStatus(task.status));
@@ -1085,17 +1091,12 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
                   key={taskId}
                   className="py-3 px-2 hover:bg-slate-50/70 rounded-sm transition-colors flex flex-col md:flex-row md:items-center justify-between gap-3 text-sm group"
                 >
-                  {/* Left: Checkbox, Priority, Title, Tag */}
+                  {/* Left: S.No, Priority, Title, Tag */}
                   <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <input
-                      type="checkbox"
-                      checked={isDone}
-                      disabled={isDone || updatingTaskId === taskId}
-                      onChange={() => !isDone && handleToggleTaskStatus(task)}
-                      className={`w-4 h-4 rounded-sm border-gray-300 text-blue-600 focus:ring-blue-500 flex-shrink-0 ${
-                        isDone ? "cursor-not-allowed opacity-80" : "cursor-pointer"
-                      }`}
-                    />
+                    {/* S.No */}
+                    <span className="w-5 text-center text-xs font-semibold text-gray-500 flex-shrink-0">
+                      {index + 1}
+                    </span>
 
                     {/* Priority badge */}
                     <div className="flex-shrink-0">
@@ -1152,7 +1153,14 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
 
                     {/* Contextual Action Button */}
                     <div className="flex items-center gap-1.5">
-                      {isInProg ? (
+                      {task.isApprovalTask || task.taskType === "approval" ? (
+                        <button
+                          onClick={() => navigate(`/tasks/${taskId}`)}
+                          className="border border-purple-600 text-purple-600 hover:bg-purple-50 text-xs font-semibold px-3 py-1 rounded-sm transition-colors cursor-pointer"
+                        >
+                          Review
+                        </button>
+                      ) : isInProg ? (
                         <button
                           onClick={() => navigate(`/tasks/${taskId}`)}
                           className="border border-blue-600 text-blue-600 hover:bg-blue-50 text-xs font-semibold px-3 py-1 rounded-sm transition-colors cursor-pointer"
@@ -1830,12 +1838,7 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
           <table className="w-full text-left border-collapse text-xs md:text-sm">
             <thead>
               <tr className="bg-slate-50/80 text-gray-400 font-semibold text-[11px] uppercase tracking-wider border-b border-gray-100">
-                <th className="py-2.5 px-3 w-10 text-center">
-                  <input
-                    type="checkbox"
-                    className="w-3.5 h-3.5 rounded-sm border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                  />
-                </th>
+                <th className="py-2.5 px-3 w-12 text-center">S.No.</th>
                 <th className="py-2.5 px-3">TASK</th>
                 <th className="py-2.5 px-3">DUE DATE</th>
                 <th className="py-2.5 px-3">PRIORITY</th>
@@ -1846,7 +1849,7 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
             </thead>
             <tbody className="divide-y divide-gray-100">
               {filteredMainTasks.length > 0 ? (
-                filteredMainTasks.slice(0, 15).map((task) => {
+                filteredMainTasks.slice(0, 15).map((task, index) => {
                   const taskId = task._id || task.id;
                   const isDone = ["DONE", "COMPLETED"].includes(
                     normalizeStatus(task.status)
@@ -1864,17 +1867,9 @@ export default function EmployeeDashboard({ activeRole: propActiveRole, forcedRo
                       key={taskId}
                       className="hover:bg-slate-50/60 transition-colors group"
                     >
-                      {/* Checkbox */}
-                      <td className="py-3 px-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={isDone}
-                          disabled={isDone || updatingTaskId === taskId}
-                          onChange={() => !isDone && handleToggleTaskStatus(task)}
-                          className={`w-4 h-4 rounded-sm border-gray-300 text-blue-600 focus:ring-blue-500 ${
-                            isDone ? "cursor-not-allowed opacity-80" : "cursor-pointer"
-                          }`}
-                        />
+                      {/* S.No */}
+                      <td className="py-3 px-3 text-center text-xs text-gray-500 font-medium whitespace-nowrap">
+                        {index + 1}
                       </td>
 
                       {/* Task Title & Tag */}

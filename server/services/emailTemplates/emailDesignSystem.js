@@ -76,15 +76,25 @@ export function formatDate(dateVal, timezone = 'Asia/Kolkata', includeTime = fal
     const d = new Date(dateVal);
     if (isNaN(d.getTime())) return null;
 
-    const options = {
+    const dateOptions = {
       timeZone: timezone,
       year: 'numeric',
       month: 'short',
-      day: 'numeric',
-      ...(includeTime ? { hour: '2-digit', minute: '2-digit', hour12: true } : {})
+      day: 'numeric'
     };
+    const datePart = new Intl.DateTimeFormat('en-US', dateOptions).format(d);
 
-    return new Intl.DateTimeFormat('en-US', options).format(d);
+    if (!includeTime) return datePart;
+
+    const timeOptions = {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    };
+    const timePart = new Intl.DateTimeFormat('en-US', timeOptions).format(d);
+
+    return `${datePart} at ${timePart}`;
   } catch (e) {
     return String(dateVal);
   }
@@ -417,6 +427,74 @@ export function renderDigestItem({ title, badgeHtml, metaText, url, isOverdue = 
         </td>
       </tr>
     </table>
+  `;
+}
+
+/**
+ * Render Approvers List with Circular Status Indicators
+ * - Circle in front of all approvers' names
+ * - Filled blue circle (#2563EB) on current user
+ * - Empty circle (#FFFFFF center with #94A3B8 border) on others
+ */
+export function renderApproversListHtml({ approvers = [], currentUser, safeBaseUrl = '' }) {
+  if (!approvers || approvers.length === 0) return '';
+
+  const currentUserIdStr = String(currentUser?._id || currentUser?.id || '');
+  const currentUserEmail = String(currentUser?.email || '').toLowerCase().trim();
+  const currentUserName = String(currentUser?.firstName || currentUser?.name || '').toLowerCase().trim();
+
+  return `
+    <div style="margin:18px 0;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;padding:16px 20px;">
+      <div style="font-size:12px;font-weight:700;color:#64748B;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+        Approvers (${approvers.length})
+      </div>
+      <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+        ${approvers.map((app, idx) => {
+          const appObj = typeof app === 'object' && app !== null ? app : { name: String(app) };
+          const appId = String(appObj._id || appObj.id || appObj.approverId || '');
+          const appEmail = String(appObj.email || '').toLowerCase().trim();
+          const appName = appObj.name || `${appObj.firstName || ''} ${appObj.lastName || ''}`.trim() || appObj.email || `Approver #${idx + 1}`;
+
+          const isCurrentUser = Boolean(
+            (currentUserIdStr && appId && currentUserIdStr === appId) ||
+            (currentUserEmail && appEmail && currentUserEmail === appEmail) ||
+            (currentUserName && (appName.toLowerCase().includes(currentUserName) || (appObj.firstName && appObj.firstName.toLowerCase() === currentUserName)))
+          );
+
+          return `
+            <tr>
+              <td style="padding:6px 0;vertical-align:middle;">
+                <table role="presentation" border="0" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td style="width:22px;vertical-align:middle;text-align:center;">
+                      <!--[if mso]>
+                      <span style="font-size:14px;color:${isCurrentUser ? '#2563EB' : '#94A3B8'};line-height:1;">${isCurrentUser ? '&#9679;' : '&#9675;'}</span>
+                      <![endif]-->
+                      <!--[if !mso]><!-->
+                      <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background-color:${isCurrentUser ? '#2563EB' : '#FFFFFF'};border:2px solid ${isCurrentUser ? '#2563EB' : '#94A3B8'};vertical-align:middle;box-sizing:border-box;"></span>
+                      <!--<![endif]-->
+                    </td>
+                    <td style="vertical-align:middle;padding-left:8px;">
+                      <span style="font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:${isCurrentUser ? '#0F172A' : '#475569'};font-weight:${isCurrentUser ? '700' : '500'};">
+                        ${escapeHtml(appName)}
+                      </span>
+                      ${isCurrentUser ? `
+                      <span style="display:inline-block;margin-left:8px;font-size:10px;font-weight:700;color:#2563EB;background-color:#EFF6FF;border:1px solid #BFDBFE;padding:1px 6px;border-radius:8px;vertical-align:middle;text-transform:uppercase;letter-spacing:0.5px;">
+                        You
+                      </span>` : ''}
+                      ${appObj.status && appObj.status !== 'pending' && appObj.status !== 'awaiting_turn' ? `
+                      <span style="display:inline-block;margin-left:6px;font-size:10px;color:#64748B;vertical-align:middle;text-transform:capitalize;">
+                        (${escapeHtml(appObj.status)})
+                      </span>` : ''}
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          `;
+        }).join('')}
+      </table>
+    </div>
   `;
 }
 

@@ -95,7 +95,6 @@ const OrganizationDashboard = () => {
     priority: "all",
     dueDate: "all",
   });
-  const [selectedTasks, setSelectedTasks] = useState([]);
   const [showAllTasks, setShowAllTasks] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [activeTaskTab, setActiveTaskTab] = useState("today"); // "today" (Created Today) | "all" | "due_today" | "overdue"
@@ -454,9 +453,6 @@ const OrganizationDashboard = () => {
 
   const handleTaskClick = (taskId) => {
     setLocation(`/tasks/${taskId}`);
-  };
-  const handleBulkAction = (action) => {
-    console.log("Bulk action:", action, "on tasks:", selectedTasks);
   };
 
   const isCreatedToday = (task) => {
@@ -1130,7 +1126,7 @@ const OrganizationDashboard = () => {
             </p>
           </div>
 
-          {/* Team Progress - Modern style */}
+          {/* Team Progress Bar - Modern style */}
           {(() => {
             const progressPercentage = completionRate;
             const progressText =
@@ -1328,22 +1324,6 @@ const OrganizationDashboard = () => {
                   style={{ color: "#676a6c" }}
                 />
               </div>
-              {selectedTasks.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    className="px-2.5 py-1 text-xs font-medium bg-green-600 text-white rounded-sm hover:bg-green-700 transition-colors"
-                    onClick={() => handleBulkAction("complete")}
-                  >
-                    Complete ({selectedTasks.length})
-                  </button>
-                  <button
-                    className="px-2.5 py-1 text-xs font-medium bg-yellow-500 text-white rounded-sm hover:bg-yellow-600 transition-colors"
-                    onClick={() => handleBulkAction("postpone")}
-                  >
-                    Postpone
-                  </button>
-                </div>
-              )}
             </div>
             <div className="flex gap-2">
               <Button
@@ -1567,22 +1547,11 @@ const OrganizationDashboard = () => {
                       style={{ backgroundColor: "#f9f9f9" }}
                     >
                       <tr>
-                        <th className="py-2.5 px-3 w-8">
-                          <input
-                            type="checkbox"
-                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                            checked={
-                              filteredTasks.length > 0 &&
-                              selectedTasks.length === filteredTasks.length
-                            }
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedTasks(filteredTasks.map((t) => t.id));
-                              } else {
-                                setSelectedTasks([]);
-                              }
-                            }}
-                          />
+                        <th
+                          className="text-center py-2.5 px-3 w-12 text-xs font-semibold uppercase tracking-wide"
+                          style={{ color: "#676a6c" }}
+                        >
+                          S.No.
                         </th>
                         {[
                           "Task",
@@ -1652,32 +1621,14 @@ const OrganizationDashboard = () => {
                           </td>
                         </tr>
                       ) : (
-                        filteredTasks.map((task) => (
+                        filteredTasks.map((task, index) => (
                           <tr
                             key={task.id}
-                            className={`hover:bg-gray-50 transition-colors cursor-pointer ${
-                              selectedTasks.includes(task.id) ? "bg-blue-50/30" : ""
-                            }`}
+                            className="hover:bg-gray-50 transition-colors cursor-pointer"
                             onClick={() => handleTaskClick(task.id)}
                           >
-                            <td
-                              className="py-2.5 px-3"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                type="checkbox"
-                                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                checked={selectedTasks.includes(task.id)}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setSelectedTasks((prev) => [...prev, task.id]);
-                                  } else {
-                                    setSelectedTasks((prev) =>
-                                      prev.filter((id) => id !== task.id),
-                                    );
-                                  }
-                                }}
-                              />
+                            <td className="py-2.5 px-3 text-center text-xs text-gray-500 font-medium whitespace-nowrap">
+                              {index + 1}
                             </td>
                             <td className="py-2.5 px-3">
                               <div className="flex items-center gap-1.5">

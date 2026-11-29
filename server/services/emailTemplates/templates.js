@@ -8,6 +8,7 @@ import {
   renderStatusBadge,
   renderButton,
   renderApprovalActionButtons,
+  renderApproversListHtml,
   renderDetailsCard,
   renderCalloutBox,
   renderMetricsGrid,
@@ -405,7 +406,7 @@ export function renderCriticalOverdueEmail({
     categoryBadgeVariant: 'critical',
     heroIcon: '🚨',
     heroTitle: 'Critical Task Overdue',
-    heroSubtitle: `${daysOverdue} ${dayWord} past due date &bull; ${priority.toUpperCase()} priority`,
+    heroSubtitle: `${daysOverdue} ${dayWord} past due date • ${priority.toUpperCase()} priority`,
     contentHtml,
     baseUrl: safeBaseUrl
   });
@@ -496,20 +497,28 @@ export function renderApprovalRequiredEmail({
   const taskUrl = `${safeBaseUrl}/tasks/${task._id || task.id}`;
 
   const requesterName = requestedBy
-    ? `${requestedBy.firstName || ''} ${requestedBy.lastName || ''}`.trim() || 'Team Member'
+    ? `${requestedBy.firstName || ''} ${requestedBy.lastName || ''}`.trim() || requestedBy.name || 'Team Member'
     : task.createdBy?.firstName
     ? `${task.createdBy.firstName} ${task.createdBy.lastName || ''}`.trim()
-    : 'TaskSetu Requester';
+    : task.createdBy?.name || 'TaskSetu Requester';
 
   const deadline = task.autoApproveAfter || task.approvalDeadline || task.dueDate;
 
+  const modeLabels = {
+    all: 'All Approvers Must Approve',
+    any: 'Any Single Approver',
+    sequential: 'Sequential Order'
+  };
+  const approvalModeFormatted = modeLabels[task.approvalMode?.toLowerCase()] || (task.approvalMode ? String(task.approvalMode).toUpperCase() : 'ANY');
+
   const rows = [
-    { label: 'Requested By', value: requesterName, icon: '👤' },
-    { label: 'Submitted Date', value: formatDate(task.createdAt || new Date(), userTimezone), icon: '📅' },
-    { label: 'Approval Deadline', value: formatDate(deadline, userTimezone) || 'No hard deadline set', icon: '⏱️', isHighlighted: !!deadline },
+    { label: 'Sent By', value: requesterName, icon: '👤' },
+    { label: 'Due Date & Time', value: formatDate(task.dueDate, userTimezone, true) || 'No due date set', icon: '📅' },
+    { label: 'Approval Deadline', value: formatDate(deadline, userTimezone, true) || 'No hard deadline set', icon: '⏱️', isHighlighted: !!deadline },
+    { label: 'Approval Mode', value: approvalModeFormatted, icon: '🔄' },
     { label: 'Priority', value: (task.priority || 'medium').toUpperCase(), icon: '⚡' },
     { label: 'Approval Status', value: 'Awaiting your decision', icon: '✍️', isHighlighted: true },
-    { label: 'Project', value: task.project?.name || task.projectName, icon: '📁' },
+    ...(task.project?.name || task.projectName ? [{ label: 'Project', value: task.project?.name || task.projectName, icon: '📁' }] : [])
   ];
 
   const badges = [
@@ -517,6 +526,26 @@ export function renderApprovalRequiredEmail({
     renderPriorityBadge(task.priority || 'medium'),
     renderBadge({ text: 'PENDING DECISION', variant: 'warning' })
   ];
+
+  const approversList = Array.isArray(task.approvers) && task.approvers.length > 0
+    ? task.approvers
+    : Array.isArray(task.approverOrder) && task.approverOrder.length > 0
+    ? task.approverOrder.map(ao => {
+        const u = ao.approverId || {};
+        return {
+          id: u._id || u.id || ao.approverId,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name || u.email || 'Approver',
+          email: u.email,
+          status: ao.status || 'pending'
+        };
+      })
+    : [];
+
+  const approversHtml = approversList.length > 0
+    ? renderApproversListHtml({ approvers: approversList, currentUser: user, safeBaseUrl })
+    : '';
 
   const contentHtml = `
     <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#334155;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
@@ -536,6 +565,8 @@ export function renderApprovalRequiredEmail({
       rows,
       accentColor: BRAND_COLORS.warning
     })}
+
+    ${approversHtml}
 
     <p style="font-size:13px;color:#64748B;text-align:center;margin:16px 0 6px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
       Choose an action directly from your email:
@@ -851,17 +882,80 @@ export function renderGenericNotificationEmail({
     ctaUrl = `${safeBaseUrl}/tasks/${notification.related_entity.entity_id}`;
   }
 
+  const isApprovalEvent = event.includes('approval') &&
+    !event.includes('approval_approved') &&
+    !event.includes('approval_denied') &&
+    !event.includes('approval_rejected');
+
   // Build metadata rows if available
   const metaRows = [];
   if (notification.metadata && typeof notification.metadata === 'object') {
     for (const [key, val] of Object.entries(notification.metadata)) {
-      if (['suppressed', 'auto_digest', 'user_id', 'reminder_phase'].includes(key)) continue;
+      if ([
+        'suppressed',
+        'auto_digest',
+        'user_id',
+        'reminder_phase',
+        'senderName',
+        'dueDate',
+        'deadline',
+        'approvalMode',
+        'totalApprovers',
+        'approversList',
+        'approvers',
+        'approver_ids',
+        'approvalOrder'
+      ].includes(key)) continue;
       if (val !== null && val !== undefined && typeof val !== 'object') {
         const prettyKey = key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
         metaRows.push({ label: prettyKey, value: String(val) });
       }
     }
   }
+
+  // Approval-specific details
+  const senderName = notification.approvalDetails?.senderName ||
+    notification.metadata?.senderName ||
+    notification.metadata?.requestedByName ||
+    notification.metadata?.createdByName ||
+    notification.created_by?.name ||
+    'TaskSetu Member';
+
+  const rawDueDate = notification.approvalDetails?.dueDate ||
+    notification.metadata?.dueDate;
+  const dueDateFormatted = rawDueDate ? formatDate(rawDueDate, userTimezone, true) : null;
+
+  const rawDeadline = notification.approvalDetails?.deadline ||
+    notification.metadata?.deadline ||
+    notification.metadata?.autoApproveAfter ||
+    rawDueDate;
+  const deadlineFormatted = rawDeadline ? formatDate(rawDeadline, userTimezone, true) : null;
+
+  const rawMode = notification.approvalDetails?.approvalMode ||
+    notification.metadata?.approvalMode ||
+    'any';
+  const modeLabels = {
+    all: 'All Approvers Must Approve',
+    any: 'Any Single Approver',
+    sequential: 'Sequential Order'
+  };
+  const approvalModeFormatted = modeLabels[rawMode?.toLowerCase()] || String(rawMode).toUpperCase();
+
+  const approvers = notification.approvalDetails?.approvers ||
+    notification.metadata?.approversList ||
+    notification.metadata?.approvers ||
+    [];
+
+  const approversListHtml = isApprovalEvent && approvers && approvers.length > 0
+    ? renderApproversListHtml({ approvers, currentUser: user, safeBaseUrl })
+    : '';
+
+  const approvalDetailRows = [
+    { label: 'Sent By', value: senderName, icon: '👤' },
+    { label: 'Due Date & Time', value: dueDateFormatted || 'No due date set', icon: '📅' },
+    { label: 'Approval Deadline', value: deadlineFormatted || 'No hard deadline set', icon: '⏱️', isHighlighted: !!deadlineFormatted },
+    { label: 'Approval Mode', value: approvalModeFormatted, icon: '🔄' }
+  ];
 
   const contentHtml = `
     <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#334155;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
@@ -890,7 +984,39 @@ export function renderGenericNotificationEmail({
       </tr>
     </table>
 
-    ${metaRows.length > 0 ? `
+    ${isApprovalEvent ? `
+    <!-- Dedicated Approval Details Section -->
+    <div style="margin:20px 0;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;padding:16px 20px;">
+      <div style="font-size:12px;font-weight:700;color:#64748B;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+        Approval Details
+      </div>
+      <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+        ${approvalDetailRows.map(r => `
+          <tr>
+            <td style="padding:6px 0;font-size:13px;color:#64748B;width:40%;vertical-align:middle;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+              ${r.icon ? `<span style="margin-right:6px;">${r.icon}</span>` : ''}${escapeHtml(r.label)}:
+            </td>
+            <td style="padding:6px 0;font-size:13px;color:${r.isHighlighted ? '#D97706' : '#0F172A'};font-weight:600;width:60%;vertical-align:middle;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+              ${escapeHtml(r.value)}
+            </td>
+          </tr>
+        `).join('')}
+        ${metaRows.map(r => `
+          <tr>
+            <td style="padding:6px 0;font-size:13px;color:#64748B;width:40%;vertical-align:middle;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+              ${escapeHtml(r.label)}:
+            </td>
+            <td style="padding:6px 0;font-size:13px;color:#0F172A;font-weight:600;width:60%;vertical-align:middle;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+              ${escapeHtml(r.value)}
+            </td>
+          </tr>
+        `).join('')}
+      </table>
+    </div>
+
+    <!-- Approvers List with Circle Indicators -->
+    ${approversListHtml}
+    ` : (metaRows.length > 0 ? `
     <div style="margin:20px 0;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;padding:14px 18px;">
       <div style="font-size:12px;font-weight:700;color:#64748B;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">Details</div>
       <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
@@ -902,10 +1028,13 @@ export function renderGenericNotificationEmail({
         `).join('')}
       </table>
     </div>
-    ` : ''}
+    ` : '')}
 
-    ${event.includes('approval') && !event.includes('approval_approved') && !event.includes('approval_denied') ? `
-    <div style="margin-top:24px;">
+    ${isApprovalEvent ? `
+    <p style="font-size:13px;color:#64748B;text-align:center;margin:18px 0 8px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+      Choose an action directly from your email:
+    </p>
+    <div style="margin-top:10px;">
       ${renderApprovalActionButtons({
         approveUrl: `${ctaUrl}?action=approve`,
         rejectUrl: `${ctaUrl}?action=reject`,
@@ -934,7 +1063,7 @@ export function renderGenericNotificationEmail({
     categoryBadgeVariant,
     heroIcon,
     heroTitle: notification.title,
-    heroSubtitle: `Sent via TaskSetu &bull; ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
+    heroSubtitle: `Sent via TaskSetu • ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
     contentHtml,
     baseUrl: safeBaseUrl
   });
@@ -1034,7 +1163,7 @@ export function renderNotificationDigestEmail({
     categoryBadgeVariant: 'info',
     heroIcon: '📋',
     heroTitle: `${frequencyLabel} Notification Digest`,
-    heroSubtitle: `${dateStr} &bull; ${items.length} notification(s)`,
+    heroSubtitle: `${dateStr} • ${items.length} notification(s)`,
     contentHtml,
     baseUrl: safeBaseUrl
   });
@@ -1114,7 +1243,7 @@ export function renderMissedTaskEmail({
     categoryBadgeVariant: 'critical',
     heroIcon: '⛔',
     heroTitle: 'You Missed Your Task',
-    heroSubtitle: `${hoursOverdue} hours overdue &bull; ${daysOverdue} ${dayWord} past deadline`,
+    heroSubtitle: `${hoursOverdue} hours overdue • ${daysOverdue} ${dayWord} past deadline`,
     contentHtml,
     baseUrl: safeBaseUrl
   });
@@ -1200,7 +1329,7 @@ export function renderLicenseExpiryEmail({
     categoryBadgeVariant: badgeVariant,
     heroIcon: isUrgent ? '🚨' : '⏰',
     heroTitle: `License Expires in ${daysRemaining} Days`,
-    heroSubtitle: `Expires on ${expiryDate} &bull; ${licenseCode} Plan`,
+    heroSubtitle: `Expires on ${expiryDate} • ${licenseCode} Plan`,
     contentHtml,
     baseUrl: safeBaseUrl
   });

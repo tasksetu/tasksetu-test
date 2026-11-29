@@ -48,7 +48,7 @@ async function sendExactGoodMorningWithApprovals() {
       title: 'Complete API integration & end-to-end testing',
       dueDate: now,
       priority: 'high',
-      assignedBy: { firstName: 'Nitesh' }
+      assignedBy: { firstName: 'Nitesh' } 
     },
     {
       _id: 'task_today_2',

@@ -1,22 +1,9 @@
-/**
- * 🔔 Enhanced Notification Helper
- * Comprehensive notification system for task creation and updates
- * Sends notifications to assignees, contributors, and approvers with detailed logging
- */
-
 import { NotificationService } from './notificationService.js';
 import { TriggerEvent, EntityType, NotificationPriority, ChannelType } from '../modals/notificationModal.js';
 import NotificationLogger from './notificationLogger.js';
 import { User } from '../modals/userModal.js';
 
 export class EnhancedNotificationHelper {
-    /**
-     * Helper to safely extract ID string from any format:
-     * - ObjectId → its hex string
-     * - Populated object { _id, firstName, ... } → _id.toString()
-     * - Plain string → returned as-is
-     * - Object with .id → id.toString()
-     */
     static _extractId(value) {
         if (!value) return null;
         if (typeof value === 'string') return value;
@@ -30,15 +17,7 @@ export class EnhancedNotificationHelper {
         return String(value);
     }
 
-    /**
-     * Send notifications for task creation to all relevant users
-     * @param {Object} task - Created task object
-     * @param {string} taskType - Type of task (regular, recurring, milestone, approval, quick)
-     * @param {string} createdBy - Creator user ID
-     * @param {Array} collaborators - Array of collaborator IDs
-     * @param {Array} approvers - Array of approver IDs (for approval tasks)
-     * @returns {Promise<Object>} Summary of sent notifications
-     */
+    
     static async notifyTaskCreation(task, { taskType, createdBy, collaborators = [], approvers = [] }) {
         NotificationLogger.logTaskCreation('NOTIFICATION_START', {
             taskId: task._id,
@@ -194,7 +173,7 @@ export class EnhancedNotificationHelper {
                                 taskType,
                                 role: 'collaborator',
                                 assignedTo: task.assignedTo
-                            }
+                            }  
                         });
 
                         if (collaboratorNotification) {
@@ -233,6 +212,19 @@ export class EnhancedNotificationHelper {
                     approvalMode: task.approvalMode || 'any'
                 }, 'PROGRESS');
 
+                let creatorName = 'TaskSetu Member';
+                try {
+                    const creatorId = EnhancedNotificationHelper._extractId(createdBy);
+                    if (creatorId) {
+                        const creatorUser = await User.findById(creatorId).select('firstName lastName name');
+                        if (creatorUser) {
+                            creatorName = `${creatorUser.firstName || ''} ${creatorUser.lastName || ''}`.trim() || creatorUser.name || 'TaskSetu Member';
+                        }
+                    }
+                } catch (e) {
+                    // ignore lookup errors
+                }
+
                 // For sequential approval, only notify the first approver
                 if (task.approvalMode === 'sequential' && task.approverOrder && task.approverOrder.length > 0) {
                     const firstApprover = task.approverOrder[0];
@@ -252,6 +244,9 @@ export class EnhancedNotificationHelper {
                             priority: NotificationPriority.URGENT,
                             channels: [ChannelType.IN_APP, ChannelType.EMAIL],
                             metadata: {
+                                senderName: creatorName,
+                                dueDate: task.dueDate,
+                                deadline: task.autoApproveAfter || task.approvalDeadline || task.dueDate,
                                 approvalOrder: 1,
                                 totalApprovers: task.approverOrder.length,
                                 approvalMode: 'sequential'
@@ -307,6 +302,9 @@ export class EnhancedNotificationHelper {
                                 priority: NotificationPriority.URGENT,
                                 channels: [ChannelType.IN_APP, ChannelType.EMAIL],
                                 metadata: {
+                                    senderName: creatorName,
+                                    dueDate: task.dueDate,
+                                    deadline: task.autoApproveAfter || task.approvalDeadline || task.dueDate,
                                     approvalMode: task.approvalMode || 'any',
                                     totalApprovers: approvers.length
                                 }
@@ -361,13 +359,7 @@ export class EnhancedNotificationHelper {
         }
     }
 
-    /**
-     * Send notifications for task updates to all relevant members
-     * @param {Object} task - Updated task
-     * @param {Object} changes - Object describing what changed
-     * @param {string} updatedBy - User ID who made the update
-     * @returns {Promise<Object>} Summary of sent notifications
-     */
+
     static async notifyTaskUpdate(task, changes, updatedBy) {
         NotificationLogger.logTaskUpdate('NOTIFICATION_START', {
             taskId: task._id,
@@ -379,7 +371,7 @@ export class EnhancedNotificationHelper {
         const notificationsSent = [];
 
         try {
-            // ─── TASK_REASSIGNED: Dedicated reassignment notifications ───
+            // Dedicated reassignment notifications
             const prevAssignee = changes._prevAssignee; // old assignee ID passed from taskController
             const newAssigneeId = changes.assignedTo ? EnhancedNotificationHelper._extractId(changes.assignedTo) : null;
 
@@ -453,7 +445,7 @@ export class EnhancedNotificationHelper {
                     }
                 }
 
-                // 3️⃣ Notify CREATOR (if different from both old & new assignee and updater)
+                // Notify CREATOR (if different from both old & new assignee and updater)
                 const creatorId = EnhancedNotificationHelper._extractId(task.createdBy);
                 if (creatorId &&
                     creatorId !== updatedBy.toString() &&
@@ -531,7 +523,7 @@ export class EnhancedNotificationHelper {
                 }, 'SUCCESS');
             }
 
-            // ─── Normal TASK_UPDATED notifications (non-reassignment changes) ───
+            // Normal TASK_UPDATED notifications
             // Build non-reassignment change set
             const normalChanges = { ...changes };
             delete normalChanges.assignedTo;

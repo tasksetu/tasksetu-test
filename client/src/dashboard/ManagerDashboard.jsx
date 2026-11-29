@@ -276,15 +276,19 @@ const ManagerDashboard = () => {
 
   const teamTasksData = useMemo(() => {
     if (!aggregatedTasks || !Array.isArray(aggregatedTasks)) return [];
+    const myId = String(user?._id || user?.id || "");
     const allowedAssigneeIds = new Set([
-      String(user?._id || user?.id || ""),
+      myId,
       ...teamMembers.map((m) => String(m.id || m._id || "")),
     ]);
     return aggregatedTasks.filter((t) => {
       const aId = String(
         t.assignedTo?._id || t.assignedTo?.id || t.assignedTo || t.assigneeId || ""
       );
-      return !aId || allowedAssigneeIds.has(aId);
+      const isApprover = Array.isArray(t.approvers) && t.approvers.some(
+        (appId) => String(appId?._id || appId?.id || appId) === myId
+      );
+      return !aId || allowedAssigneeIds.has(aId) || isApprover || t.isApprovalTask;
     });
   }, [aggregatedTasks, user, teamMembers]);
 
@@ -398,7 +402,12 @@ const ManagerDashboard = () => {
       ""
     );
     const uId = String(t.userId || t.createdBy?._id || t.createdBy || "");
-    const isMyTask = (aId && aId === currentUserId) || (!aId && uId === currentUserId);
+    const isApproverForTask = Boolean(
+      currentUserId &&
+      Array.isArray(t.approvers) &&
+      t.approvers.some((appId) => String(appId?._id || appId?.id || appId) === currentUserId)
+    );
+    const isMyTask = (aId && aId === currentUserId) || (!aId && uId === currentUserId) || isApproverForTask;
     const assigneeName =
       t.assignedTo?.fullName ||
       (t.assignedTo?.firstName
@@ -408,7 +417,7 @@ const ManagerDashboard = () => {
       t.assignee ||
       (isMyTask ? "You" : "Team Member");
 
-    return { isMyTask, assigneeName, aId, uId };
+    return { isMyTask, assigneeName, aId, uId, isApproverForTask };
   }, [user]);
 
   // Categorize ALL tasks in teamTasksData into Today Focus buckets
@@ -423,33 +432,39 @@ const ManagerDashboard = () => {
     teamTasksData.forEach((t) => {
       const s = normalizeStatus(t.status);
       const isDone = ["DONE", "COMPLETED", "CANCELLED", "REJECTED"].includes(s);
-      const isOnHold =
-        ["ONHOLD", "ON_HOLD", "HOLD", "WAITING", "PENDING", "APPROVAL", "UNDER_REVIEW"].includes(s) ||
-        t.taskType === "approval" ||
-        t.isApprovalTask;
+      const isApproval =
+        !isDone &&
+        (t.isApprovalTask === true ||
+          t.isApprovalTask === "true" ||
+          String(t.taskType || "").toLowerCase() === "approval" ||
+          s === "APPROVAL" ||
+          s === "UNDER_REVIEW");
+
       const overdue = isTaskOverdue(t);
       const dueToday = isTaskDueToday(t);
 
-      // Waiting: Tasks that are On Hold, Pending, or Waiting for approval/action
-      if (!isDone && isOnHold) {
+      // Approval tab: ONLY true approval tasks!
+      if (isApproval) {
         waitingList.push(t);
-      }
+      } else {
+        const isOnHold = ["ONHOLD", "ON_HOLD", "HOLD", "WAITING"].includes(s);
 
-      // Overdue: Only active tasks (not done, not on hold)
-      if (overdue && !isDone && !isOnHold) {
-        overdueList.push(t);
-      }
+        // Overdue: Only active tasks (not done, not on hold)
+        if (overdue && !isDone && !isOnHold) {
+          overdueList.push(t);
+        }
 
-      // Today Focus: Strictly active tasks due today (not done, not on hold)
-      if (!isDone && !isOnHold && dueToday) {
-        todayList.push(t);
-      }
+        // Today Focus: Strictly active tasks due today (not done, not on hold)
+        if (!isDone && !isOnHold && dueToday) {
+          todayList.push(t);
+        }
 
-      // Upcoming: Future due date and active (not done, not on hold)
-      if (!isDone && !isOnHold && !overdue && !dueToday && t.dueDate && t.dueDate !== "No due date") {
-        const d = new Date(t.dueDate);
-        if (!isNaN(d.getTime()) && d > now) {
-          upcomingList.push(t);
+        // Upcoming: Future due date and active (not done, not on hold)
+        if (!isDone && !isOnHold && !overdue && !dueToday && t.dueDate && t.dueDate !== "No due date") {
+          const d = new Date(t.dueDate);
+          if (!isNaN(d.getTime()) && d > now) {
+            upcomingList.push(t);
+          }
         }
       }
     });
@@ -1627,7 +1642,7 @@ const ManagerDashboard = () => {
                     : "bg-white border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
                 }`}
               >
-                Waiting ({todayFocusLists.waitingList.length})
+                Approval ({todayFocusLists.waitingList.length})
               </button>
             </div>
           </div>
@@ -1635,7 +1650,7 @@ const ManagerDashboard = () => {
           {/* Task Rows List */}
           {activeFocusTasks.length > 0 ? (
             <div className="divide-y divide-gray-100 mt-1">
-              {activeFocusTasks.slice(0, 8).map((task) => {
+              {activeFocusTasks.slice(0, 8).map((task, index) => {
                 const taskId = task._id || task.id;
                 const isDone = ["DONE", "COMPLETED"].includes(normalizeStatus(task.status));
                 const isCancelled = ["CANCELLED", "REJECTED"].includes(normalizeStatus(task.status));
@@ -1651,17 +1666,12 @@ const ManagerDashboard = () => {
                     key={taskId}
                     className="py-3 px-2 hover:bg-slate-50/70 rounded-sm transition-colors flex flex-col md:flex-row md:items-center justify-between gap-3 text-sm group"
                   >
-                    {/* Left: Checkbox, Priority, Title, Assignee, Tag */}
+                    {/* Left: S.No, Priority, Title, Assignee, Tag */}
                     <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                      <input
-                        type="checkbox"
-                        checked={isDone}
-                        disabled={isDone || updatingTaskId === taskId}
-                        onChange={() => !isDone && handleToggleTaskStatus(task)}
-                        className={`w-4 h-4 rounded-sm border-gray-300 text-blue-600 focus:ring-blue-500 flex-shrink-0 ${
-                          isDone ? "cursor-not-allowed opacity-80" : "cursor-pointer"
-                        }`}
-                      />
+                      {/* S.No */}
+                      <span className="w-5 text-center text-xs font-semibold text-gray-500 flex-shrink-0">
+                        {index + 1}
+                      </span>
 
                       {/* Priority badge */}
                       <div className="flex-shrink-0">
@@ -1732,7 +1742,15 @@ const ManagerDashboard = () => {
 
                       {/* Contextual Action Button */}
                       <div className="flex items-center gap-1.5">
-                        {isInProg ? (
+                        {task.isApprovalTask || task.taskType === "approval" ? (
+                          <button
+                            type="button"
+                            onClick={() => setLocation(`/tasks/${taskId}?activeRole=${activeRole}`)}
+                            className="border border-purple-600 text-purple-600 hover:bg-purple-50 text-xs font-semibold px-3 py-1 rounded-sm transition-colors cursor-pointer"
+                          >
+                            Review
+                          </button>
+                        ) : isInProg ? (
                           <button
                             type="button"
                             onClick={() => setLocation(`/tasks/${taskId}?activeRole=${activeRole}`)}
@@ -2162,6 +2180,12 @@ const ManagerDashboard = () => {
                 <thead style={{ backgroundColor: "#f9f9f9" }}>
                   <tr>
                     <th
+                      className="text-center py-2 px-3 text-xs font-semibold uppercase tracking-wide w-12"
+                      style={{ color: "#676a6c" }}
+                    >
+                      S.No.
+                    </th>
+                    <th
                       className="text-left py-2 px-3 text-xs font-semibold uppercase tracking-wide"
                       style={{ color: "#676a6c" }}
                     >
@@ -2194,7 +2218,7 @@ const ManagerDashboard = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {filteredTasks.slice(0, 5).map((task) => (
+                  {filteredTasks.slice(0, 5).map((task, index) => (
                     <tr
                       key={task.id}
                       className="hover:bg-gray-50 transition-colors cursor-pointer"
@@ -2204,6 +2228,9 @@ const ManagerDashboard = () => {
                         )
                       }
                     >
+                      <td className="py-2 px-3 text-center text-xs text-gray-500 font-medium whitespace-nowrap">
+                        {index + 1}
+                      </td>
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-1.5">
                           {getTaskTypeIcon(task, 13)}

@@ -777,6 +777,56 @@ export class NotificationService {
         return false;
       }
 
+      // Enrich approval details if event is approval and taskId is present
+      const isApprovalEvent = notification.trigger_event?.includes('approval');
+      if (isApprovalEvent && notification.related_entity?.entity_id && !notification.approvalDetails) {
+        try {
+          const taskDoc = await Task.findById(notification.related_entity.entity_id)
+            .populate('createdBy', 'firstName lastName name email')
+            .populate('approvers', 'firstName lastName name email')
+            .populate('approverOrder.approverId', 'firstName lastName name email');
+
+          if (taskDoc) {
+            const senderName = taskDoc.createdBy
+              ? (`${taskDoc.createdBy.firstName || ''} ${taskDoc.createdBy.lastName || ''}`.trim() || taskDoc.createdBy.name || taskDoc.createdBy.email)
+              : (notification.metadata?.senderName || 'TaskSetu Member');
+
+            let approverUsers = [];
+            if (Array.isArray(taskDoc.approverOrder) && taskDoc.approverOrder.length > 0) {
+              approverUsers = taskDoc.approverOrder.map(ao => {
+                const u = ao.approverId || {};
+                return {
+                  id: u._id || u.id || ao.approverId,
+                  firstName: u.firstName,
+                  lastName: u.lastName,
+                  name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name || u.email || 'Approver',
+                  email: u.email,
+                  status: ao.status || 'pending'
+                };
+              });
+            } else if (Array.isArray(taskDoc.approvers) && taskDoc.approvers.length > 0) {
+              approverUsers = taskDoc.approvers.map(u => ({
+                id: u._id || u.id,
+                firstName: u.firstName,
+                lastName: u.lastName,
+                name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name || u.email || 'Approver',
+                email: u.email
+              }));
+            }
+
+            notification.approvalDetails = {
+              senderName,
+              dueDate: taskDoc.dueDate,
+              deadline: taskDoc.autoApproveAfter || taskDoc.approvalDeadline || taskDoc.dueDate,
+              approvalMode: taskDoc.approvalMode || 'any',
+              approvers: approverUsers
+            };
+          }
+        } catch (enrichErr) {
+          console.warn('[NotificationService] Could not enrich approval task details:', enrichErr.message);
+        }
+      }
+
       const emailData = {
         to: user.email,
         subject: `[${priority.toUpperCase()}] ${notification.title}`,
