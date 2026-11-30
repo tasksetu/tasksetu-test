@@ -719,7 +719,11 @@ export class CronJobService {
             isDeleted: { $ne: true },
           })
             .sort({ dueDate: 1 })
-            .select("_id title dueDate priority taskType status isApprovalTask approvalStatus");
+            .select(
+              "_id title dueDate priority taskType status isApprovalTask approvalStatus createdBy autoApproveAfter assignedBy",
+            )
+            .populate("createdBy", "firstName lastName name email")
+            .populate("assignedBy", "firstName lastName name email");
 
           console.log(
             `⏰ ${user.email} has ${pendingTasks.length} pending tasks`,
@@ -748,8 +752,61 @@ export class CronJobService {
             );
           });
 
+          // Pending approvals (either assigned to user or where user is designated approver)
+          const assignedApprovals = pendingTasks.filter(
+            (t) =>
+              t.taskType === "approval" ||
+              t.isApprovalTask ||
+              t.approvalStatus === "pending",
+          );
+
+          let approverTasks = [];
+          try {
+            approverTasks = await Task.find({
+              approvers: user._id,
+              approvalStatus: "pending",
+              status: {
+                $nin: [
+                  "completed",
+                  "DONE",
+                  "CANCELLED",
+                  "cancelled",
+                  "Completed",
+                  "Done",
+                ],
+              },
+              isDeleted: { $ne: true },
+            })
+              .sort({ dueDate: 1 })
+              .select(
+                "_id title dueDate priority taskType status isApprovalTask approvalStatus createdBy autoApproveAfter assignedBy",
+              )
+              .populate("createdBy", "firstName lastName name email")
+              .populate("assignedBy", "firstName lastName name email");
+          } catch (appErr) {
+            console.warn(
+              `[CronJobService] Could not fetch approver tasks for ${user.email}:`,
+              appErr.message,
+            );
+          }
+
+          // Deduplicate approvals
+          const approvalMap = new Map();
+          for (const t of [...assignedApprovals, ...approverTasks]) {
+            approvalMap.set(String(t._id), t);
+          }
+          const pendingApprovals = Array.from(approvalMap.values());
+
+          const totalPendingCount = Math.max(
+            pendingTasks.length,
+            overdueTasks.length +
+              dueToday.length +
+              dueSoon.length +
+              pendingApprovals.length,
+          );
+
           console.log(
-            `⏰ ${user.email} — overdue:${overdueTasks.length} today:${dueToday.length} soon:${dueSoon.length}`,
+            `⏰ ${user.email} — overdue:${overdueTasks.length} today:${dueToday.length} soon:${dueSoon.length} approvals:${pendingApprovals.length}`,
           );
 
           // ── 7. Always send email (even if 0 tasks — show "all clear") ──
@@ -757,6 +814,7 @@ export class CronJobService {
             overdueTasks[0]?._id ||
             dueToday[0]?._id ||
             dueSoon[0]?._id ||
+            pendingApprovals[0]?._id ||
             pendingTasks[0]?._id;
 
           // ── 8. Send email FIRST ───────────────────────────────────
@@ -768,9 +826,9 @@ export class CronJobService {
               dueToday,
               dueSoon,
               pendingApprovals,
-              totalPending: pendingTasks.length,
+              totalPending: totalPendingCount,
             },
-            userTimezone
+            userTimezone,
           );
           console.log(`⏰ Email result for ${user.email}:`, emailResult);
 
@@ -782,9 +840,11 @@ export class CronJobService {
             message += `• ${dueToday.length} task(s) due today\n`;
           if (dueSoon.length > 0)
             message += `• ${dueSoon.length} task(s) due within 3 days\n`;
-          if (pendingTasks.length === 0)
+          if (pendingApprovals.length > 0)
+            message += `• ${pendingApprovals.length} pending approval(s)\n`;
+          if (totalPendingCount === 0)
             message += "• All caught up! No pending tasks.\n";
-          message += `\nTotal pending: ${pendingTasks.length} tasks`;
+          message += `\nTotal pending: ${totalPendingCount} tasks`;
 
           await NotificationService.createNotification({
             user_id: user._id,
@@ -801,10 +861,11 @@ export class CronJobService {
                 : NotificationPriority.NORMAL,
             channels: [ChannelType.IN_APP],
             metadata: {
-              total_pending: pendingTasks.length,
+              total_pending: totalPendingCount,
               overdue_count: overdueTasks.length,
               due_today_count: dueToday.length,
               due_soon_count: dueSoon.length,
+              pending_approvals_count: pendingApprovals.length,
               reminder_type: "daily_summary",
             },
             expires_at: new Date(now.getTime() + 24 * 60 * 60 * 1000),
