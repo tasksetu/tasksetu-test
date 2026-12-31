@@ -53,6 +53,7 @@ import {
   getPriorityOptions,
   getDefaultPriorityCode,
 } from "../../utils/priorityUtils";
+import { isEmailSubtask } from "../../utils/taskHelpers";
 
 
 // API function to unlink form from subtask
@@ -391,7 +392,7 @@ function SubtaskForm({
 
   // Subtask Type: 'regular' | 'milestone' | 'approval' | 'email'
   const [subtaskType, setSubtaskType] = useState(() => {
-    if (editData?.taskType === "email" || editData?.isEmailTask || editData?.emailConfig) return "email";
+    if (isEmailSubtask(editData)) return "email";
     if (editData?.taskType === "milestone" || editData?.isMilestone) return "milestone";
     if (editData?.taskType === "approval" || editData?.isApprovalTask) return "approval";
     return editData?.taskType || "regular";
@@ -613,7 +614,7 @@ function SubtaskForm({
   useEffect(() => {
     if (editData && mode === "edit") {
       let resolvedType = "regular";
-      if (editData.taskType === "email" || editData.isEmailTask || editData.emailConfig) {
+      if (isEmailSubtask(editData)) {
         resolvedType = "email";
       } else if (editData.taskType === "milestone" || editData.isMilestone) {
         resolvedType = "milestone";

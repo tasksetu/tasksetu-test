@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import {
   User,
@@ -18,11 +18,25 @@ import {
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import Terms from "@/pages/Terms";
+import Privacy from "@/pages/Privacy";
 
 export default function Register() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const [selectedType, setSelectedType] = useState(null);
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
+  const [legalModal, setLegalModal] = useState(null); // null | "terms" | "privacy"
   const [isTransitioning, setIsTransitioning] = useState(false);
   // Separate form data
   const [individualData, setIndividualData] = useState({
@@ -39,6 +53,7 @@ export default function Register() {
     email: "",
   });
   const [isLoading, setIsLoading] = useState(false);
+  const isSubmittingRef = useRef(false);
   const handleReset = () => {
     setIndividualErrors({});
     setOrganizationErrors({});
@@ -62,6 +77,9 @@ export default function Register() {
     setIsTransitioning(true);
     setTimeout(() => {
       setSelectedType(type);
+      setConsentAccepted(false);
+      setTermsAccepted(false);
+      setPrivacyAccepted(false);
       setIsTransitioning(false);
 
       // Clear errors when switching forms
@@ -70,6 +88,15 @@ export default function Register() {
       } else if (type === "organization") {
         setIndividualErrors({});
       }
+    }, 200);
+  };
+
+  const handleConsentContinue = () => {
+    if (!termsAccepted || !privacyAccepted) return;
+    setIsTransitioning(true);
+    setTimeout(() => {
+      setConsentAccepted(true);
+      setIsTransitioning(false);
     }, 200);
   };
 
@@ -101,6 +128,9 @@ export default function Register() {
     setIsTransitioning(true);
     setTimeout(() => {
       setSelectedType(null);
+      setConsentAccepted(false);
+      setTermsAccepted(false);
+      setPrivacyAccepted(false);
       setIsTransitioning(false);
     }, 200);
   };
@@ -200,6 +230,8 @@ export default function Register() {
       };
     }
 
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setIsLoading(true);
     try {
       const endpoint =
@@ -250,11 +282,16 @@ export default function Register() {
           localStorage.setItem("registrationEmail", email);
           localStorage.setItem("registrationType", selectedType);
 
-          setLocation(
-            `/registration-success?email=${encodeURIComponent(
-              email,
-            )}&type=${selectedType}`,
-          );
+          if (
+            response.status === 201 &&
+            !result.resent &&
+            result.verificationEmailSent === true
+          ) {
+            window.dataLayer = window.dataLayer || [];
+            window.dataLayer.push({ event: "ts_registration_initiated" });
+          }
+
+          setLocation("/registration-success");
         }
       } else {
         const errorMsg = result.message || "Registration failed";
@@ -268,6 +305,7 @@ export default function Register() {
         ? setIndividualErrors({ submit: errorMsg })
         : setOrganizationErrors({ submit: errorMsg });
     } finally {
+      isSubmittingRef.current = false;
       setIsLoading(false);
     }
   };
@@ -520,6 +558,130 @@ export default function Register() {
                 </div>
 
                 <div className="mt-6 pt-5 border-t border-gray-100 text-center">
+                  <p className="text-sm text-gray-600">
+                    Already have an account?{" "}
+                    <Link
+                      href="/login"
+                      className="text-blue-600 hover:text-blue-700 font-semibold"
+                    >
+                      Sign In
+                    </Link>
+                  </p>
+                </div>
+              </div>
+            ) : !consentAccepted ? (
+              <div
+                className={`transition-all duration-300 ease-in-out ${isTransitioning ? "opacity-0 scale-95" : "opacity-100 scale-100"}`}
+              >
+                <button
+                  type="button"
+                  onClick={handleBackToChoice}
+                  className="flex items-center gap-2 text-gray-600 hover:text-gray-900 mb-4 transition-colors text-sm"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Back to options
+                </button>
+
+                <div className="text-center mb-5">
+                  <div className="w-12 h-12 bg-gradient-to-b from-blue-500 to-blue-700 rounded-sm flex items-center justify-center mx-auto mb-3 shadow">
+                    <span className="text-white font-bold text-xl">TS</span>
+                  </div>
+                  <h2 className="text-[24px] leading-tight font-bold text-gray-900">
+                    Let’s create your account
+                  </h2>
+                  <p className="text-gray-500 text-sm mt-1">
+                    A few things for you to review
+                  </p>
+                  <div className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+                    {selectedType === "individual" ? (
+                      <>
+                        <User className="h-3.5 w-3.5 text-blue-600" />
+                        Individual User
+                      </>
+                    ) : (
+                      <>
+                        <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+                        Organization
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-gray-200 bg-white p-4 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="consent-terms"
+                      checked={termsAccepted}
+                      onCheckedChange={(checked) =>
+                        setTermsAccepted(checked === true)
+                      }
+                      className="mt-0.5 h-5 w-5 rounded border-gray-300 data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600"
+                    />
+                    <label
+                      htmlFor="consent-terms"
+                      className="text-sm leading-5 text-gray-700 cursor-pointer select-none"
+                    >
+                      I agree to TaskSetu’s{" "}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setLegalModal("terms");
+                        }}
+                        className="text-blue-600 hover:text-blue-700 underline underline-offset-2 font-medium"
+                      >
+                        Terms &amp; Conditions
+                      </button>{" "}
+                      {selectedType === "organization"
+                        ? "on behalf of my organization "
+                        : ""}
+                      and confirm that I am at least 18 years of age.
+                    </label>
+                  </div>
+
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="consent-privacy"
+                      checked={privacyAccepted}
+                      onCheckedChange={(checked) =>
+                        setPrivacyAccepted(checked === true)
+                      }
+                      className="mt-0.5 h-5 w-5 rounded border-gray-300 data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600"
+                    />
+                    <label
+                      htmlFor="consent-privacy"
+                      className="text-sm leading-5 text-gray-700 cursor-pointer select-none"
+                    >
+                      I consent to the collection and use of my personal
+                      information in accordance with the{" "}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setLegalModal("privacy");
+                        }}
+                        className="text-blue-600 hover:text-blue-700 underline underline-offset-2 font-medium"
+                      >
+                        Privacy Policy
+                      </button>
+                      .
+                    </label>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={handleConsentContinue}
+                  disabled={!termsAccepted || !privacyAccepted}
+                  className="w-full h-10 mt-5 rounded-md font-medium"
+                >
+                  Register
+                </Button>
+
+                <div className="mt-5 pt-4 border-t border-gray-100 text-center">
                   <p className="text-sm text-gray-600">
                     Already have an account?{" "}
                     <Link
@@ -851,6 +1013,41 @@ export default function Register() {
           {renderAuthShowcase()}
         </div>
       </div>
+
+      <Dialog
+        open={Boolean(legalModal)}
+        onOpenChange={(open) => {
+          if (!open) setLegalModal(null);
+        }}
+      >
+        <DialogContent className="flex flex-col w-[95vw] max-w-4xl max-h-[85vh] p-0 gap-0 overflow-hidden sm:rounded-md">
+          <DialogHeader className="px-6 py-4 border-b border-slate-200 shrink-0 pr-12">
+            <DialogTitle className="text-lg font-bold text-slate-900">
+              {legalModal === "terms"
+                ? "Terms & Conditions"
+                : legalModal === "privacy"
+                  ? "Privacy Policy"
+                  : ""}
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="flex-1 overflow-y-auto px-2 sm:px-4 py-2">
+            {legalModal === "terms" && <Terms embedded />}
+            {legalModal === "privacy" && <Privacy embedded />}
+          </div>
+
+          <DialogFooter className="px-6 py-3 border-t border-slate-200 bg-slate-50 shrink-0">
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => setLegalModal(null)}
+              className="rounded-sm"
+            >
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

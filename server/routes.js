@@ -479,11 +479,12 @@ export async function registerRoutes(app) {
         if (req.file) {
           // Delete old profile image if exists
           if (currentUser?.profileImageUrl) {
-            deleteOldProfileImage(currentUser.profileImageUrl);
+            await deleteOldProfileImage(currentUser.profileImageUrl, userId);
           }
 
           // Set new profile image path
-          updateData.profileImageUrl = `/uploads/profile-pics/${req.file.filename}`;
+          updateData.profileImageUrl =
+            req.file.managedProfileUrl || `/uploads/profile-pics/${req.file.filename}`;
         }
 
         // Update organization name if provided and user belongs to an organization
@@ -649,12 +650,13 @@ export async function registerRoutes(app) {
           const currentUser = await storage.getUser(userId);
 
           // Delete old profile image if exists
-          if (currentUser.profileImageUrl) {
-            deleteOldProfileImage(currentUser.profileImageUrl);
+          if (currentUser?.profileImageUrl) {
+            await deleteOldProfileImage(currentUser.profileImageUrl, userId);
           }
 
           // Set new profile image path
-          updateData.profileImageUrl = `/uploads/profile-pics/${req.file.filename}`;
+          updateData.profileImageUrl =
+            req.file.managedProfileUrl || `/uploads/profile-pics/${req.file.filename}`;
         }
 
         const updatedUser = await storage.updateUser(userId, updateData);

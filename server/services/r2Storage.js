@@ -1,4 +1,11 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 
@@ -108,6 +115,107 @@ export const deleteFromR2 = async (key) => {
   } catch (err) {
     console.error(`❌ Failed to delete file from R2 (${cleanKey}):`, err.message);
   }
+};
+
+/**
+ * Deletes a file from Cloudflare R2 and throws on failure so quota release can be aborted safely.
+ * @param {string} key - R2 path/key
+ * @returns {Promise<{ deleted: boolean, key: string }>}
+ */
+export const deleteFromR2Strict = async (key) => {
+  if (!isR2Enabled()) {
+    throw new Error("R2 storage is not enabled or properly configured.");
+  }
+
+  const cleanKey = key.replace(/^\/+/, "");
+  const command = new DeleteObjectCommand({
+    Bucket: bucketName,
+    Key: cleanKey,
+  });
+
+  await s3Client.send(command);
+  console.log(`🗑️ File deleted strictly from R2: ${cleanKey}`);
+  return { deleted: true, key: cleanKey };
+};
+
+/**
+ * Checks object existence and metadata in R2.
+ * @param {string} key - R2 path/key
+ * @returns {Promise<{ exists: boolean, sizeBytes: number, contentType?: string, lastModified?: Date, error?: string }>}
+ */
+export const headObjectInR2 = async (key) => {
+  if (!isR2Enabled()) {
+    return { exists: false, sizeBytes: 0, error: "R2_DISABLED" };
+  }
+
+  const cleanKey = key.replace(/^\/+/, "");
+  try {
+    const command = new HeadObjectCommand({
+      Bucket: bucketName,
+      Key: cleanKey,
+    });
+    const res = await s3Client.send(command);
+    return {
+      exists: true,
+      sizeBytes: Number(res.ContentLength || 0),
+      contentType: res.ContentType,
+      lastModified: res.LastModified,
+    };
+  } catch (err) {
+    const statusCode = err?.$metadata?.httpStatusCode;
+    if (statusCode === 404 || err?.name === "NotFound" || err?.Code === "NoSuchKey") {
+      return { exists: false, sizeBytes: 0 };
+    }
+    throw err;
+  }
+};
+
+/**
+ * Lists objects in the R2 bucket (paginated or full scan).
+ * @param {object} options - { prefix, maxKeys, continuationToken }
+ * @returns {Promise<{ objects: Array<{ key: string, sizeBytes: number, lastModified: Date }>, isTruncated: boolean, nextContinuationToken: string | null }>}
+ */
+export const listR2Objects = async (options = {}) => {
+  if (!isR2Enabled()) {
+    return { objects: [], isTruncated: false, nextContinuationToken: null };
+  }
+
+  const objects = [];
+  let continuationToken = options.continuationToken || undefined;
+  const maxKeys = options.maxKeys || 1000;
+  const fetchAll = options.fetchAll !== false;
+
+  do {
+    const command = new ListObjectsV2Command({
+      Bucket: bucketName,
+      Prefix: options.prefix || undefined,
+      MaxKeys: maxKeys,
+      ContinuationToken: continuationToken,
+    });
+
+    const response = await s3Client.send(command);
+    const contents = response.Contents || [];
+    for (const item of contents) {
+      if (item.Key) {
+        objects.push({
+          key: item.Key,
+          sizeBytes: Number(item.Size || 0),
+          lastModified: item.LastModified || null,
+        });
+      }
+    }
+
+    continuationToken = response.IsTruncated ? response.NextContinuationToken : null;
+    if (!fetchAll) {
+      return {
+        objects,
+        isTruncated: !!response.IsTruncated,
+        nextContinuationToken: continuationToken || null,
+      };
+    }
+  } while (continuationToken);
+
+  return { objects, isTruncated: false, nextContinuationToken: null };
 };
 
 /**

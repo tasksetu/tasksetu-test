@@ -38,6 +38,13 @@ export const TriggerEvent = {
   TASK_CHANGE_REQUESTED: 'task_change_requested',
   TASK_CHANGE_APPROVED: 'task_change_approved',
   TASK_CHANGE_REJECTED: 'task_change_rejected',
+  STORAGE_WARNING_70: 'storage_warning_70',
+  STORAGE_CRITICAL_90: 'storage_critical_90',
+  STORAGE_FULL_100: 'storage_full_100',
+  STORAGE_DOWNGRADE_OVER_QUOTA: 'storage_downgrade_over_quota',
+  STORAGE_UPGRADE: 'storage_upgrade',
+  STORAGE_QUOTA_INCREASED: 'storage_quota_increased',
+  STORAGE_RECYCLE_BIN_EXPIRY: 'storage_recycle_bin_expiry',
 };
 
 export const EntityType = {
@@ -50,7 +57,8 @@ export const EntityType = {
   ATTACHMENT: 'attachment',
   MILESTONE: 'milestone',
   FORM: 'form',
-  SYSTEM: 'system'
+  SYSTEM: 'system',
+  STORAGE: 'storage'
 };
 
 export const NotificationPriority = {

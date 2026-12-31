@@ -605,6 +605,10 @@ export const upgradeSubscription = async (req, res) => {
       user.subscription_end_date = expiryDate;
 
       await user.save({ validateBeforeSave: false });
+      try {
+        const { syncUserStorageQuota } = await import("../services/storageQuotaService.js");
+        await syncUserStorageQuota(userId, { performedBy: userId });
+      } catch {}
 
       return res.status(200).json({
         success: true,
@@ -1594,6 +1598,10 @@ export const overrideLicense = async (req, res) => {
       }
 
       await user.save({ validateBeforeSave: false });
+      try {
+        const { syncUserStorageQuota } = await import("../services/storageQuotaService.js");
+        await syncUserStorageQuota(userId, { performedBy: userId });
+      } catch {}
 
       return res.status(200).json({
         success: true,
@@ -2106,16 +2114,23 @@ export const getOrganizationUsersWithLicenses = async (req, res) => {
   }
 };
 
+const isSuperAdminUser = (user) => {
+  if (!user?.role) return false;
+  return Array.isArray(user.role)
+    ? user.role.includes("super_admin")
+    : user.role === "super_admin";
+};
+
 /**
  * 🆕 Create a new coupon (Super Admin only)
  * POST /api/license/create-coupon
  */
 export const createCoupon = async (req, res) => {
   try {
-    // Extra safety check: Ensure user is a super_admin
-    if (!req.user?.role?.includes("super_admin")) {
+    if (!isSuperAdminUser(req.user)) {
       return res.status(403).json({
-        message: "Only super admins can create.",
+        success: false,
+        message: "Only super admins can create coupons.",
       });
     }
 
@@ -2126,16 +2141,52 @@ export const createCoupon = async (req, res) => {
       description,
       usage_limit,
       applicable_plans,
+      valid,
     } = req.body;
 
-    if (!code || !discount || !expires_at) {
+    if (
+      !code ||
+      !String(code).trim() ||
+      discount === undefined ||
+      discount === null ||
+      discount === "" ||
+      !expires_at
+    ) {
       return res.status(400).json({
         success: false,
         message: "Code, discount, and expires_at are required",
       });
     }
 
-    const existingCoupon = await Coupon.findOne({ code: code.toUpperCase() });
+    const numericDiscount = Number(discount);
+    if (Number.isNaN(numericDiscount) || numericDiscount < 1 || numericDiscount > 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Discount must be between 1 and 100",
+      });
+    }
+
+    const parsedExpiry = new Date(expires_at);
+    if (Number.isNaN(parsedExpiry.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid expires_at date",
+      });
+    }
+
+    let parsedUsageLimit = null;
+    if (usage_limit !== undefined && usage_limit !== null && usage_limit !== "") {
+      parsedUsageLimit = Number(usage_limit);
+      if (Number.isNaN(parsedUsageLimit) || parsedUsageLimit < 1) {
+        return res.status(400).json({
+          success: false,
+          message: "Usage limit must be at least 1",
+        });
+      }
+    }
+
+    const normalizedCode = String(code).trim().toUpperCase();
+    const existingCoupon = await Coupon.findOne({ code: normalizedCode });
     if (existingCoupon) {
       return res.status(400).json({
         success: false,
@@ -2143,17 +2194,21 @@ export const createCoupon = async (req, res) => {
       });
     }
 
+    const normalizedPlans = Array.isArray(applicable_plans)
+      ? [...new Set(applicable_plans.map((p) => String(p).trim().toUpperCase()).filter(Boolean))]
+      : [];
+
     const userId = req.user?.id || req.user?._id || req.user?.userId;
 
     const newCoupon = new Coupon({
-      code: code.toUpperCase(),
-      discount: Number(discount),
-      expires_at: new Date(expires_at),
-      description: description || "",
-      usage_limit: usage_limit ? Number(usage_limit) : null,
-      applicable_plans: applicable_plans || [],
+      code: normalizedCode,
+      discount: numericDiscount,
+      expires_at: parsedExpiry,
+      description: description ? String(description).trim() : "",
+      usage_limit: parsedUsageLimit,
+      applicable_plans: normalizedPlans,
       created_by: userId || null,
-      valid: true,
+      valid: typeof valid === "boolean" ? valid : true,
     });
 
     await newCoupon.save();
@@ -2168,6 +2223,199 @@ export const createCoupon = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Error creating coupon",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * Get all coupons (Super Admin only)
+ * GET /api/license/coupons
+ */
+export const getAllCoupons = async (req, res) => {
+  try {
+    if (!isSuperAdminUser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only super admins can view coupons.",
+      });
+    }
+
+    const coupons = await Coupon.find({})
+      .populate("created_by", "firstName lastName email")
+      .sort({ created_at: -1 });
+
+    res.status(200).json({
+      success: true,
+      coupons,
+    });
+  } catch (error) {
+    console.error("❌ Error fetching coupons:", error);
+    res.status(500).json({
+      success: false,
+      message: "Error fetching coupons",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * Update a coupon (Super Admin only)
+ * PUT /api/license/coupons/:id
+ */
+export const updateCoupon = async (req, res) => {
+  try {
+    if (!isSuperAdminUser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only super admins can update coupons.",
+      });
+    }
+
+    const { id } = req.params;
+    const coupon = await Coupon.findById(id);
+
+    if (!coupon) {
+      return res.status(404).json({
+        success: false,
+        message: "Coupon not found",
+      });
+    }
+
+    const {
+      code,
+      discount,
+      expires_at,
+      description,
+      usage_limit,
+      applicable_plans,
+      valid,
+    } = req.body;
+
+    if (code !== undefined) {
+      const normalizedCode = String(code).trim().toUpperCase();
+      if (!normalizedCode) {
+        return res.status(400).json({
+          success: false,
+          message: "Coupon code cannot be empty",
+        });
+      }
+      if (normalizedCode !== coupon.code) {
+        const duplicate = await Coupon.findOne({
+          code: normalizedCode,
+          _id: { $ne: id },
+        });
+        if (duplicate) {
+          return res.status(400).json({
+            success: false,
+            message: "Coupon code already exists",
+          });
+        }
+        coupon.code = normalizedCode;
+      }
+    }
+
+    if (discount !== undefined && discount !== null && discount !== "") {
+      const numericDiscount = Number(discount);
+      if (Number.isNaN(numericDiscount) || numericDiscount < 1 || numericDiscount > 100) {
+        return res.status(400).json({
+          success: false,
+          message: "Discount must be between 1 and 100",
+        });
+      }
+      coupon.discount = numericDiscount;
+    }
+
+    if (expires_at !== undefined) {
+      const parsedExpiry = new Date(expires_at);
+      if (Number.isNaN(parsedExpiry.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid expires_at date",
+        });
+      }
+      coupon.expires_at = parsedExpiry;
+    }
+
+    if (description !== undefined) {
+      coupon.description = String(description).trim();
+    }
+
+    if (usage_limit !== undefined) {
+      if (usage_limit === null || usage_limit === "") {
+        coupon.usage_limit = null;
+      } else {
+        const parsedUsageLimit = Number(usage_limit);
+        if (Number.isNaN(parsedUsageLimit) || parsedUsageLimit < 1) {
+          return res.status(400).json({
+            success: false,
+            message: "Usage limit must be at least 1",
+          });
+        }
+        coupon.usage_limit = parsedUsageLimit;
+      }
+    }
+
+    if (applicable_plans !== undefined) {
+      coupon.applicable_plans = Array.isArray(applicable_plans)
+        ? [...new Set(applicable_plans.map((p) => String(p).trim().toUpperCase()).filter(Boolean))]
+        : [];
+    }
+
+    if (typeof valid === "boolean") {
+      coupon.valid = valid;
+    }
+
+    await coupon.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Coupon updated successfully",
+      coupon,
+    });
+  } catch (error) {
+    console.error("❌ Error updating coupon:", error);
+    res.status(500).json({
+      success: false,
+      message: "Error updating coupon",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * Delete a coupon (Super Admin only)
+ * DELETE /api/license/coupons/:id
+ */
+export const deleteCoupon = async (req, res) => {
+  try {
+    if (!isSuperAdminUser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only super admins can delete coupons.",
+      });
+    }
+
+    const { id } = req.params;
+    const deletedCoupon = await Coupon.findByIdAndDelete(id);
+
+    if (!deletedCoupon) {
+      return res.status(404).json({
+        success: false,
+        message: "Coupon not found",
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Coupon deleted successfully",
+      coupon: deletedCoupon,
+    });
+  } catch (error) {
+    console.error("❌ Error deleting coupon:", error);
+    res.status(500).json({
+      success: false,
+      message: "Error deleting coupon",
       error: error.message,
     });
   }

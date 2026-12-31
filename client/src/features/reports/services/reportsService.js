@@ -43,6 +43,13 @@ const fetchReport = async (endpoint, filters = {}) => {
     if (filters.priority) params.append('priority', filters.priority);
     if (filters.userId) params.append('userId', filters.userId);
     if (filters.teamId) params.append('teamId', filters.teamId);
+    if (filters.templateId) params.append('templateId', filters.templateId);
+    if (filters.instanceStatus) params.append('instanceStatus', filters.instanceStatus);
+    if (filters.search) params.append('search', filters.search);
+    if (filters.overdueOnly) params.append('overdueOnly', 'true');
+    if (filters.riskOnly) params.append('riskOnly', 'true');
+    if (filters.page) params.append('page', filters.page);
+    if (filters.limit) params.append('limit', filters.limit);
 
     const response = await axios.get(
       `${API_BASE_URL}${endpoint}?${params.toString()}`,
@@ -69,6 +76,8 @@ export const getActivityEngagement = (filters) => fetchReport('/activity-engagem
 export const getTeamAnalytics = (filters) => fetchReport('/team-analytics', filters);
 export const getWorkloadDistribution = (filters) => fetchReport('/workload-distribution', filters);
 export const getOrganizationAnalytics = (filters) => fetchReport('/organization-analytics', filters);
+export const getProcessBuilderReport = (filters) => fetchReport('/process-builder', filters);
+export const getProcessBuilderInstances = (filters) => fetchReport('/process-builder/instances', filters);
 
 /**
  * Export Report Data
@@ -111,6 +120,8 @@ const reportsService = {
   getTeamAnalytics,
   getWorkloadDistribution,
   getOrganizationAnalytics,
+  getProcessBuilderReport,
+  getProcessBuilderInstances,
   exportReport
 };
 

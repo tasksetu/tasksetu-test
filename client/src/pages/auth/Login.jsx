@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { queryClient } from "@/lib/queryClient";
 import { useQuery } from "@tanstack/react-query";
 import LockoutModal from "@/components/LockoutModal";
+import { triggerExpiredLicenseWarning } from "@/components/ExpiredLicenseAlert";
 
 export default function Login() {
   const [, navigate] = useLocation();
@@ -177,6 +178,9 @@ export default function Login() {
       setSuccessMessage(logoutMessage);
       sessionStorage.removeItem("logoutMessage");
     }
+
+    // Reset any stale expired license alert when landing on login page
+    triggerExpiredLicenseWarning(null);
   }, []);
 
   // Check lockout status when page loads or email changes
@@ -424,12 +428,9 @@ export default function Login() {
 
         // 💡 Store expired-license warning for org admins (read by ExpiredLicenseAlert)
         if (result.expiredLicenseWarning) {
-          sessionStorage.setItem(
-            "expiredLicenseWarning",
-            JSON.stringify(result.expiredLicenseWarning)
-          );
+          triggerExpiredLicenseWarning(result.expiredLicenseWarning);
         } else {
-          sessionStorage.removeItem("expiredLicenseWarning");
+          triggerExpiredLicenseWarning(null);
         }
 
         // Set activeRole to the first role (or highest priority role)

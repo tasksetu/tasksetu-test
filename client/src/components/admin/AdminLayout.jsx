@@ -113,6 +113,9 @@ export function AdminLayout({ children }) {
   const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
   const handleLogout = () => {
     localStorage.removeItem("token");
+    sessionStorage.removeItem("token");
+    sessionStorage.removeItem("expiredLicenseWarning");
+    sessionStorage.removeItem("expiredLicenseWarningShown");
     window.location.href = "/login";
   };
 

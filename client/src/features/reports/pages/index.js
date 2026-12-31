@@ -17,3 +17,4 @@ export { default as ActivityEngagementReport } from './ActivityEngagementReport'
 export { default as TeamAnalyticsReport } from './TeamAnalyticsReport';
 export { default as ProductivityEfficiencyReport } from './ProductivityEfficiencyReport';
 export { default as OrganizationAnalyticsReport } from './OrganizationAnalyticsReport';
+export { default as ProcessBuilderAnalyticsReport } from './ProcessBuilderAnalyticsReport';

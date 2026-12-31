@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,6 +26,8 @@ export default function FormPublishModal({
   onClose,
   formId,
   draftSchema,
+  initialPublishSettings = null,
+  onPublishSuccess = null,
 }) {
   const { showSuccessToast, showErrorToast } = useShowToast();
   const queryClient = useQueryClient();
@@ -41,6 +43,82 @@ export default function FormPublishModal({
   const [requireCaptcha, setRequireCaptcha] = useState(false);
   const [externalUrl, setExternalUrl] = useState(null);
   const [copied, setCopied] = useState(false);
+
+  const appliedKeyRef = useRef(null);
+  const notesDirtyRef = useRef(false);
+
+  // Fetch previous versions so republishing preserves prior publish settings
+  const { data: versionsData } = useQuery({
+    queryKey: ["formVersionsForPublish", formId],
+    queryFn: async () => {
+      const res = await fetch(`/api/forms/${formId}/versions`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.data?.versions || [];
+    },
+    enabled: !!token && !!formId && open,
+    staleTime: 1000 * 30,
+  });
+
+  useEffect(() => {
+    if (!open) {
+      appliedKeyRef.current = null;
+      notesDirtyRef.current = false;
+      return;
+    }
+
+    const latestVersion =
+      Array.isArray(versionsData) && versionsData.length > 0
+        ? versionsData[0]
+        : null;
+
+    const loadState =
+      versionsData === undefined ? "loading" : latestVersion?._id || "none";
+    const key = `${formId || "new"}:${loadState}`;
+
+    if (appliedKeyRef.current === key) return;
+    appliedKeyRef.current = key;
+
+    const mergedStart =
+      latestVersion?.start_at ?? initialPublishSettings?.start_at ?? null;
+    const mergedEnd =
+      latestVersion?.end_at ?? initialPublishSettings?.end_at ?? null;
+    const mergedVisibility =
+      initialPublishSettings?.visibility ||
+      latestVersion?.snapshot_data?.visibility ||
+      "PRIVATE";
+    const mergedScope =
+      initialPublishSettings?.scope ||
+      latestVersion?.snapshot_data?.scope ||
+      "INTERNAL";
+    const mergedExternal =
+      initialPublishSettings?.external_submission_enabled ??
+      latestVersion?.external_submission_enabled ??
+      false;
+    const mergedCaptcha =
+      initialPublishSettings?.require_captcha ??
+      latestVersion?.require_captcha ??
+      false;
+    const mergedReleaseNotes =
+      initialPublishSettings?.release_notes ||
+      latestVersion?.release_notes ||
+      "";
+
+    setStartDate(mergedStart ? new Date(mergedStart) : null);
+    setEndDate(mergedEnd ? new Date(mergedEnd) : null);
+    setVisibility(mergedVisibility);
+    setScope(mergedScope);
+    setExternalSubmissionEnabled(Boolean(mergedExternal));
+    setRequireCaptcha(Boolean(mergedCaptcha));
+
+    if (!notesDirtyRef.current && mergedReleaseNotes) {
+      setReleaseNotes(mergedReleaseNotes);
+    }
+  }, [open, formId, versionsData, initialPublishSettings]);
 
   // Fetch current user info to check organization membership
   const { data: userData } = useQuery({
@@ -85,9 +163,11 @@ export default function FormPublishModal({
       }
       return data;
     },
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       queryClient.invalidateQueries(["forms"]);
       queryClient.invalidateQueries(["form", formId]);
+      queryClient.invalidateQueries(["formVersionsForPublish", formId]);
+      onPublishSuccess?.(variables);
 
       showSuccessToast(
         `Form published successfully as version ${data.data?.version?.version_number || ""}`,
@@ -133,6 +213,8 @@ export default function FormPublishModal({
   };
 
   const handleClose = (refresh = false) => {
+    appliedKeyRef.current = null;
+    notesDirtyRef.current = false;
     setReleaseNotes("");
     setStartDate(null);
     setEndDate(null);
@@ -174,7 +256,10 @@ export default function FormPublishModal({
               <Textarea
                 placeholder="Describe what's new in this version..."
                 value={releaseNotes}
-                onChange={(e) => setReleaseNotes(e.target.value)}
+                onChange={(e) => {
+                  notesDirtyRef.current = true;
+                  setReleaseNotes(e.target.value);
+                }}
                 rows={3}
                 className="resize-none"
               />
@@ -253,7 +338,7 @@ export default function FormPublishModal({
                   <SelectItem value="PRIVATE">
                     Private - Only you can see this form
                   </SelectItem>
-                  {hasOrganization && (
+                  {(hasOrganization || visibility === "ORG") && (
                     <SelectItem value="ORG">
                       Organization - Anyone in your org can use this
                     </SelectItem>

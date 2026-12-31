@@ -3,6 +3,12 @@ import { Organization } from "../modals/organizationModal.js";
 import { TaskChangeRequestService } from "../services/taskChangeRequestService.js";
 import mongoose from "mongoose";
 import * as r2Storage from '../services/r2Storage.js';
+import { StoredFile, FileSourceType, FileStatus } from "../modals/storedFileModal.js";
+import {
+  uploadSingleManagedFile,
+  handleStorageUploadError,
+} from "../services/storageUploadPipeline.js";
+import { softDeleteStoredFile } from "../services/storageRecycleBinService.js";
 
 /**
  * Get organization settings
@@ -38,8 +44,6 @@ export const getSettings = async (req, res) => {
         message: "You do not have permission to view settings for this organization",
       });
     }
-
-    console.log(`⚙️ Fetching settings for organization: ${organizationId}`);
 
     const org = await Organization.findById(organizationId).lean();
 
@@ -275,6 +279,7 @@ export const updateBranding = async (req, res) => {
 export const uploadLogo = async (req, res) => {
   try {
     const organizationId = req.user.organizationId;
+    const userId = req.user.id || req.user._id;
 
     if (!req.file) {
       return res.status(400).json({
@@ -285,30 +290,36 @@ export const uploadLogo = async (req, res) => {
 
     console.log(`📤 Uploading logo for organization: ${organizationId}`);
 
-    let logoUrl = `/uploads/logos/${organizationId}_${Date.now()}.${req.file.originalname.split('.').pop()}`;
+    const { storedFile } = await uploadSingleManagedFile({
+      userId,
+      organizationId,
+      buffer: req.file.buffer,
+      originalName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      sizeBytes: req.file.size,
+      sourceType: FileSourceType.ORG_LOGO,
+      scope: "logos",
+      originalLocation: "organization-branding-logo",
+      allowedMimes: ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/svg+xml", "image/gif"],
+      req,
+    });
 
-    if (r2Storage.isR2Enabled()) {
-      try {
-        const ext = req.file.originalname.split('.').pop();
-        const key = `logos/${organizationId}_${Date.now()}.${ext}`;
-        await r2Storage.uploadToR2(req.file.buffer, key, req.file.mimetype);
-        logoUrl = r2Storage.getPublicUrl(key) || `/uploads/${key}`;
-        console.log(`[uploadLogo] Successfully uploaded logo to R2: ${logoUrl}`);
-      } catch (r2Error) {
-        console.error('[uploadLogo] Failed to upload logo to R2:', r2Error.message);
-      }
-    }
+    const logoUrl = `/uploads/${storedFile.storageKey}`;
 
     return res.status(200).json({
       success: true,
       message: "Logo uploaded successfully",
       data: {
-        logoUrl
+        logoUrl,
+        storedFileId: storedFile._id,
       }
     });
 
   } catch (error) {
     console.error("❌ Upload logo error:", error);
+    if (handleStorageUploadError(res, error)) {
+      return;
+    }
     return res.status(500).json({
       success: false,
       message: "Failed to upload logo",
@@ -324,10 +335,23 @@ export const uploadLogo = async (req, res) => {
 export const deleteLogo = async (req, res) => {
   try {
     const organizationId = req.user.organizationId;
+    const userId = req.user.id || req.user._id;
 
     console.log(`🗑️ Deleting logo for organization: ${organizationId}`);
 
-    // TODO: Delete from cloud storage and database
+    const activeLogos = await StoredFile.find({
+      organizationId,
+      sourceType: FileSourceType.ORG_LOGO,
+      status: FileStatus.ACTIVE,
+    });
+
+    for (const logo of activeLogos) {
+      await softDeleteStoredFile({
+        storedFile: logo,
+        actorUserId: userId,
+        reason: "Organization logo deleted",
+      });
+    }
 
     console.log(`✅ Logo deleted`);
 

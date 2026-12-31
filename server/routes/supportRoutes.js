@@ -7,6 +7,12 @@ import path from 'path';
 import fs from 'fs';
 import * as r2Storage from '../services/r2Storage.js';
 import { wrapMulterMiddleware } from '../utils/upload.js';
+import { FileSourceType } from '../modals/storedFileModal.js';
+import {
+    persistMulterFilesForUser,
+    handleStorageUploadError,
+    linkStoredFilesToEntity,
+} from '../services/storageUploadPipeline.js';
 
 const router = express.Router();
 
@@ -37,9 +43,8 @@ const supportFileFilter = (req, file, cb) => {
 };
 
 const supportUpload = wrapMulterMiddleware(multer({
-    storage: supportStorage,
-    fileFilter: supportFileFilter,
-    limits: { fileSize: 10 * 1024 * 1024 },
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 100 * 1024 * 1024 },
 }).array('attachments', 5));
 
 /**
@@ -170,37 +175,43 @@ router.post('/tickets', authenticateToken, (req, res, next) => {
             ticketData.organizationId = organizationId;
         }
 
-        // Process uploaded files
+        // Process uploaded files through managed storage pipeline
+        let uploadedStoredIds = [];
         if (req.files && req.files.length > 0) {
-            const attachmentPromises = req.files.map(async (file) => {
-                let fileUrl = `/uploads/support-tickets/${file.filename}`;
-                
-                if (r2Storage.isR2Enabled()) {
-                    try {
-                        const uniqueName = file.filename || `support-${Date.now()}-${Math.round(Math.random() * 1E9)}${path.extname(file.originalname)}`;
-                        const key = `support-tickets/${uniqueName}`;
-                        const buffer = file.buffer;
-                        await r2Storage.uploadToR2(buffer, key, file.mimetype);
-                        fileUrl = r2Storage.getPublicUrl(key) || `/uploads/${key}`;
-                    } catch (r2Error) {
-                        console.error('❌ Failed to upload support attachment to R2:', r2Error.message);
-                    }
+            try {
+                const uploaded = await persistMulterFilesForUser({
+                    req,
+                    files: req.files,
+                    userId,
+                    organizationId,
+                    sourceType: FileSourceType.SUPPORT_TICKET,
+                    scope: 'support-tickets',
+                    originalLocation: `support-ticket:${subject}`,
+                });
+                uploadedStoredIds = uploaded.map((u) => u.storedFile._id);
+
+                ticketData.attachments = uploaded.map((u) => ({
+                    fileName: u.storedFile.originalName,
+                    fileUrl: `/api/storage/files/${u.storedFile._id}/download`,
+                    fileSize: u.storedFile.sizeBytes,
+                    mimeType: u.storedFile.mimeType,
+                    storedFileId: u.storedFile._id,
+                }));
+            } catch (uploadErr) {
+                if (handleStorageUploadError(res, uploadErr)) {
+                    return;
                 }
-
-                return {
-                    fileName: file.originalname,
-                    fileUrl: fileUrl,
-                    fileSize: file.size,
-                    mimeType: file.mimetype,
-                };
-            });
-
-            ticketData.attachments = await Promise.all(attachmentPromises);
+                throw uploadErr;
+            }
         }
 
         const ticket = new SupportTicket(ticketData);
 
         await ticket.save();
+
+        if (uploadedStoredIds.length > 0) {
+            await linkStoredFilesToEntity(uploadedStoredIds, { supportTicketId: ticket._id });
+        }
 
         // 📊 Track DED_SUPPORT usage for high/urgent priority tickets
         const priorityRequiresTracking = ['high', 'urgent'];

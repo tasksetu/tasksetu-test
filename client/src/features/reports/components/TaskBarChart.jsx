@@ -22,10 +22,42 @@ const TaskBarChart = ({
   height = 300,
   loading = false,
   horizontal = false,
+  maxBarSize,
+  stacked = false,
+  allowDecimals = true,
 }) => {
   const defaultBars = [{ key: "tasks", color: "#3b82f6", name: "Tasks" }];
 
   const barsToRender = bars.length > 0 ? bars : defaultBars;
+
+  const integerAxisProps = (() => {
+    if (allowDecimals) return {};
+    const maxVal = data.reduce((acc, row) => {
+      if (stacked) {
+        const sum = barsToRender.reduce((s, b) => s + (Number(row?.[b.key]) || 0), 0);
+        return Math.max(acc, sum);
+      }
+      const rowMax = barsToRender.reduce((m, b) => Math.max(m, Number(row?.[b.key]) || 0), 0);
+      return Math.max(acc, rowMax);
+    }, 0);
+    const upper = Math.max(4, Math.ceil(maxVal));
+    if (upper <= 5) {
+      return {
+        domain: [0, upper],
+        ticks: Array.from({ length: upper + 1 }, (_, i) => i),
+        interval: 0,
+      };
+    }
+    const step = Math.ceil(upper / 5);
+    const ticks = [];
+    for (let v = 0; v < upper; v += step) ticks.push(v);
+    ticks.push(ticks[ticks.length - 1] + step);
+    return {
+      domain: [0, ticks[ticks.length - 1]],
+      ticks,
+      interval: 0,
+    };
+  })();
 
   if (loading) {
     return (
@@ -79,7 +111,7 @@ const TaskBarChart = ({
           ) : (
             <>
               <XAxis dataKey={xKey} tick={{ fontSize: 12 }} stroke="#9ca3af" />
-              <YAxis tick={{ fontSize: 12 }} stroke="#9ca3af" />
+              <YAxis tick={{ fontSize: 12 }} stroke="#9ca3af" allowDecimals={allowDecimals} {...integerAxisProps} />
             </>
           )}
           <Tooltip
@@ -97,7 +129,9 @@ const TaskBarChart = ({
               dataKey={bar.key}
               fill={bar.color}
               name={bar.name}
-              radius={[4, 4, 0, 0]}
+              radius={stacked ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+              maxBarSize={maxBarSize}
+              stackId={stacked ? "stack" : undefined}
             />
           ))}
         </BarChart>

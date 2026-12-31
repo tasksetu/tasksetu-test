@@ -175,6 +175,28 @@ export default function FormBuilder() {
         category_id: remote.category_id || null,
         owner_user_id:
           remote.owner_user_id?._id || remote.owner_user_id || null,
+        publishSettings: {
+          release_notes: remote.current_version_id?.release_notes || "",
+          start_at:
+            remote.start_at || remote.current_version_id?.start_at || null,
+          end_at: remote.end_at || remote.current_version_id?.end_at || null,
+          visibility:
+            remote.visibility ||
+            remote.current_version_id?.snapshot_data?.visibility ||
+            null,
+          scope:
+            remote.scope ||
+            remote.current_version_id?.snapshot_data?.scope ||
+            null,
+          external_submission_enabled:
+            remote.external_submission_enabled ??
+            remote.current_version_id?.external_submission_enabled ??
+            null,
+          require_captcha:
+            remote.require_captcha ??
+            remote.current_version_id?.require_captcha ??
+            null,
+        },
         settings: {
           allowAnonymous:
             remote.settings?.allowAnonymous ??
@@ -209,9 +231,10 @@ export default function FormBuilder() {
   };
   // --- end new ---
 
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const lastLoadedEditIdRef = useRef(null);
 
   const [form, setForm] = useState({
     title: "",
@@ -326,14 +349,15 @@ export default function FormBuilder() {
     const urlParams = new URLSearchParams(window.location.search);
     const editFormId = urlParams.get("edit");
 
-    if (editFormId && token) {
+    if (editFormId && token && lastLoadedEditIdRef.current !== editFormId) {
+      lastLoadedEditIdRef.current = editFormId;
       console.log("🔍 Edit mode detected, loading form:", editFormId);
       loadFormIntoBuilder(editFormId).catch((err) => {
         console.error("Failed to load form for editing:", err);
         showErrorToast(err.message || "Unable to load form");
       });
     }
-  }, []); // Run only once on mount
+  }, [location, token]);
 
   // Fetch forms with pagination
   const handleDragStart = (e, field) => {
@@ -491,9 +515,28 @@ export default function FormBuilder() {
       return response.json();
     },
 
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       queryClient.invalidateQueries(["forms"]);
       showSuccessToast("Form saved");
+
+      const savedFormId = data?.data?.form_id || variables?.formData?.form_id;
+      const isEditingExisting =
+        Boolean(variables?.formData?.form_id) ||
+        Boolean(new URLSearchParams(window.location.search).get("edit"));
+
+      // Keep form data intact when saving before Publish modal or when editing an existing form
+      if (variables?.skipReset || isEditingExisting) {
+        if (savedFormId) {
+          lastLoadedEditIdRef.current = savedFormId;
+          setForm((prev) =>
+            prev.form_id === savedFormId
+              ? prev
+              : { ...prev, form_id: savedFormId },
+          );
+        }
+        return;
+      }
+
       setForm({
         title: "",
         description: "",
@@ -1068,11 +1111,12 @@ export default function FormBuilder() {
   const handleSaveAndPublish = async () => {
     if (!validateFormBeforeSave()) return;
 
-    // First save as draft, then open publish modal
+    // First save as draft (without wiping form state), then open publish modal
     try {
       const result = await createFormMutation.mutateAsync({
         formData: form,
         status: "draft",
+        skipReset: true,
       });
 
       if (result.success && result.data) {
@@ -1744,28 +1788,51 @@ export default function FormBuilder() {
             setFormToPublish(null);
             if (refresh) {
               queryClient.invalidateQueries(["forms"]);
-              // Clear the builder form after successful publish
-              setForm({
-                title: "",
-                description: "",
-                fields: [],
-                tags: [],
-                category_id: null,
-                owner_user_id: null,
-                settings: {
-                  allowAnonymous: true,
-                  submitMessage: "Thank you for your submission!",
-                  layout: "1-column",
-                  maxSubmissions: null,
-                  redirectUrl: null,
-                  restrictPublishToOwner: false,
-                },
-              });
-              setTagInput("");
+              queryClient.invalidateQueries(["form", formToPublish.form_id]);
+              const isEditMode = Boolean(
+                new URLSearchParams(window.location.search).get("edit"),
+              );
+              // Only clear builder when publishing a brand-new form (not in ?edit= mode)
+              if (!isEditMode) {
+                setForm({
+                  title: "",
+                  description: "",
+                  fields: [],
+                  tags: [],
+                  category_id: null,
+                  owner_user_id: null,
+                  settings: {
+                    allowAnonymous: true,
+                    submitMessage: "Thank you for your submission!",
+                    layout: "1-column",
+                    maxSubmissions: null,
+                    redirectUrl: null,
+                    restrictPublishToOwner: false,
+                  },
+                });
+                setTagInput("");
+              }
             }
           }}
           formId={formToPublish.form_id}
           draftSchema={form}
+          initialPublishSettings={form.publishSettings}
+          onPublishSuccess={(published) => {
+            setForm((prev) => ({
+              ...prev,
+              publishSettings: {
+                release_notes: published?.release_notes || "",
+                start_at: published?.start_at || null,
+                end_at: published?.end_at || null,
+                visibility: published?.visibility || "PRIVATE",
+                scope: published?.scope || "INTERNAL",
+                external_submission_enabled: Boolean(
+                  published?.external_submission_enabled,
+                ),
+                require_captcha: Boolean(published?.require_captcha),
+              },
+            }));
+          }}
         />
       )}
     </div>

@@ -136,12 +136,18 @@ export default function Header({ user, onMenuClick }) {
   const handleLogout = async () => {
     try {
       localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
+      sessionStorage.removeItem("expiredLicenseWarning");
+      sessionStorage.removeItem("expiredLicenseWarningShown");
       logout();
       queryClient.clear();
       setLocation("/login");
     } catch (error) {
       console.error("Logout error:", error);
       localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
+      sessionStorage.removeItem("expiredLicenseWarning");
+      sessionStorage.removeItem("expiredLicenseWarningShown");
       logout();
       queryClient.clear();
       setLocation("/login");

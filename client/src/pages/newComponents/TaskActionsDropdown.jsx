@@ -37,6 +37,8 @@ export default function TaskActionsDropdown({
   onMarkAsDone,
   onQuickMarkAsDone,
   onDelete,
+  onDeleteMultiple,
+  recurringGroupTasks = null,
   onCancelApproval,
   // CHANGE 2: New prop — when true, hides "Create Sub-task" and "View Sub-task" options
   hideSubtaskOptions = false,
@@ -71,8 +73,8 @@ export default function TaskActionsDropdown({
     return typeof id === "object" ? id._id || id.id : id;
   };
 
-  const isAssignee = getId(task?.assignedTo) === userId;
-  const isCreator = getId(task?.createdBy) === userId;
+  const isAssignee = getId(task?.assignedTo || task?.assigneeId) === userId;
+  const isCreator = getId(task?.createdBy || task?.creatorId) === userId;
   const isCollaborator =
     (task?.collaborators || task?.collaboratorIds)?.some(
       (id) => getId(id) === userId,
@@ -85,6 +87,15 @@ export default function TaskActionsDropdown({
     isAssignee ||
     isCreator ||
     isCollaborator;
+
+  const canDelete =
+    Boolean(onDelete) &&
+    (isAdmin ||
+      isOrgAdmin ||
+      isManager ||
+      isAssignee ||
+      isCreator ||
+      isCollaborator);
 
   const [showSnoozeModal, setShowSnoozeModal] = useState(false);
   const [showMarkRiskModal, setShowMarkRiskModal] = useState(false);
@@ -111,7 +122,7 @@ export default function TaskActionsDropdown({
     let left = rect.right - menuWidth;
     left = Math.max(8, Math.min(left, viewportWidth - menuWidth - 8));
     let top = rect.bottom + gap;
-    const estimatedMenuHeight = 260;
+    const estimatedMenuHeight = 300;
     if (top + estimatedMenuHeight > viewportHeight - 8) {
       top = Math.max(8, rect.top - gap - estimatedMenuHeight);
     }
@@ -569,6 +580,26 @@ export default function TaskActionsDropdown({
                 </>
               )
             ) : null}
+
+            {/* Hidden for now - uncomment to re-enable Delete action in menu
+            {canDelete && (
+              <>
+                <div className="my-1 border-t border-gray-100" />
+                <Button
+                  variant="ghost"
+                  className="w-full text-left cursor-pointer px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-3 transition-colors justify-start h-auto rounded-none"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsOpen(false);
+                    setShowDeleteModal(true);
+                  }}
+                >
+                  <Trash2 size={16} className="text-red-600" />
+                  <span className="font-medium">Delete</span>
+                </Button>
+              </>
+            )}
+            */}
           </div>,
           document.body,
         )}
@@ -624,11 +655,40 @@ export default function TaskActionsDropdown({
             <DeleteTaskModal
               isOpen={showDeleteModal}
               onClose={() => setShowDeleteModal(false)}
-              onConfirm={() => {
-                onDelete && onDelete();
+              onConfirm={async (selectedIds) => {
+                if (Array.isArray(selectedIds) && selectedIds.length > 0) {
+                  const pool =
+                    Array.isArray(recurringGroupTasks) &&
+                    recurringGroupTasks.length > 0
+                      ? recurringGroupTasks
+                      : [task, ...(task?.recurringInstances || [])].filter(
+                          Boolean,
+                        );
+                  const selectedTasks = selectedIds
+                    .map((id) =>
+                      pool.find(
+                        (item) => String(item?._id || item?.id) === String(id),
+                      ),
+                    )
+                    .filter(Boolean);
+
+                  if (onDeleteMultiple) {
+                    await onDeleteMultiple(
+                      selectedIds,
+                      selectedTasks.length > 0
+                        ? selectedTasks
+                        : selectedIds.map((id) => ({ id, _id: id })),
+                    );
+                  } else if (onDelete) {
+                    await onDelete();
+                  }
+                } else if (onDelete) {
+                  await onDelete();
+                }
                 setShowDeleteModal(false);
               }}
               task={task}
+              recurringTasks={recurringGroupTasks || undefined}
             />
 
             {showCancelModal && (

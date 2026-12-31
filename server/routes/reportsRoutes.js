@@ -41,6 +41,10 @@ import {
   exportPerformanceReport,
   getAccessibleEmployees,
 } from "../controller/performanceReportController.js";
+import {
+  getProcessBuilderReport,
+  getProcessBuilderInstances,
+} from "../controller/processBuilderReportController.js";
 
 const router = express.Router();
 
@@ -276,6 +280,29 @@ router.get(
   getOrganizationAnalyticsReport
 );
 
+/**
+ * Process Builder Analytics & Monitoring Report
+ * Access: All roles (tiered scoping: own / team / org via getCallerScope)
+ */
+router.get(
+  '/process-builder',
+  authenticateToken,
+  roleAuth(["individual", "employee", "manager", "org_admin", "admin", "super_admin"]),
+  checkFeatureAccess("REPORT_ADV"),
+  getProcessBuilderReport
+);
+
+/**
+ * Process Builder Instances Drill-Down (Paginated & Filterable)
+ */
+router.get(
+  '/process-builder/instances',
+  authenticateToken,
+  roleAuth(["individual", "employee", "manager", "org_admin", "admin", "super_admin"]),
+  checkFeatureAccess("REPORT_ADV"),
+  getProcessBuilderInstances
+);
+
 // =============================================================================
 // 📤 EXPORT FUNCTIONALITY - Role-based export permissions
 // =============================================================================
@@ -387,6 +414,13 @@ router.get('/available', authenticateToken, async (req, res) => {
         name: 'Organization Analytics',
         description: 'Organization-wide performance dashboard',
         accessLevel: 'admin',
+        feature: 'REPORT_ADV'
+      },
+      {
+        id: 'process-builder',
+        name: 'Process Builder Analytics',
+        description: 'Templates, running/completed instances, bottlenecks, SLA, approvals, and forms',
+        accessLevel: 'individual',
         feature: 'REPORT_ADV'
       }
     ];

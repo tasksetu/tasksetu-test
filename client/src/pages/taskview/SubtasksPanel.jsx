@@ -31,6 +31,10 @@ import { useShowToast } from "../../utils/ToastMessage";
 import useLicense from "../../hooks/useLicense";
 import UpgradeRequiredModal from "../../components/modals/UpgradeRequiredModal";
 import { stripHtmlToText } from "../../components/common/SafeHtml";
+import {
+  hasPopulatedEmailConfig,
+  isEmailSubtask,
+} from "../../utils/taskHelpers";
 
 // Helper function to transform subtask data for edit mode
 const transformSubtaskForEdit = (subtask) => {
@@ -825,14 +829,23 @@ function SubtasksPanel({ subtasks, parentTask, currentUser, refreshTask }) {
                 ).toLowerCase();
                 const titleLower = String(subtask.title || "").toLowerCase();
 
-                const isApproval = subtask.taskType === "approval";
+                const subtaskTypeLower = String(
+                  subtask.taskType || "",
+                ).toLowerCase();
+                const subtaskSubTypeLower = String(
+                  subtask.subtaskType || "",
+                ).toLowerCase();
 
-                const isEmail =
-                  subtask.taskType === "email" ||
-                  subtask.mainTaskType === "email" ||
-                  !!subtask.emailConfig;
+                const isApproval =
+                  subtaskTypeLower === "approval" ||
+                  subtaskSubTypeLower === "approval" ||
+                  subtask.isApprovalTask === true;
+
+                const isEmail = isEmailSubtask(subtask);
                 const isMilestone =
-                  subtask.taskType === "milestone" || subtask.isMilestone;
+                  subtaskTypeLower === "milestone" ||
+                  subtaskSubTypeLower === "milestone" ||
+                  subtask.isMilestone === true;
 
                 const isOverdue =
                   subtask.dueDate &&
@@ -1164,7 +1177,7 @@ function SubtasksPanel({ subtasks, parentTask, currentUser, refreshTask }) {
                         </div>
 
                         {/* Email Subtask Specific Details */}
-                        {isEmail && subtask.emailConfig && (
+                        {isEmail && hasPopulatedEmailConfig(subtask.emailConfig) && (
                           <div className="bg-sky-50/60 border border-sky-200 rounded-lg p-3 space-y-3">
                             <div className="flex items-center justify-between border-b border-sky-200/60 pb-2">
                               <h5 className="font-bold text-sky-900 flex items-center gap-1.5 text-xs">

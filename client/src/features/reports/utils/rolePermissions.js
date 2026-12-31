@@ -123,6 +123,13 @@ export const REPORT_PERMISSIONS = {
         admin: true,
         scope: 'organization',
         featureCode: 'REPORT_ADV'
+    },
+    'process-builder': {
+        individual: true,
+        manager: true,
+        admin: true,
+        scope: 'tiered',
+        featureCode: 'REPORT_ADV'
     }
 };
 
@@ -261,6 +268,14 @@ export const getAvailableReports = (userRole, features = null) => {
             icon: 'Building2',
             category: 'strategic',
             available: canAccessReport('organization-analytics', userRole, features)
+        },
+        {
+            id: 'process-builder',
+            title: 'Process Builder Analytics',
+            description: 'Template adoption, running/completed instances, bottlenecks, and SLA monitoring',
+            icon: 'Workflow',
+            category: 'operational',
+            available: canAccessReport('process-builder', userRole, features)
         }
     ];
 

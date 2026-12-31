@@ -3,14 +3,58 @@ import { getTaskTypeInfo } from "../pages/TaskTypeUtils";
 export const getTaskType = (task) => {
   if (!task) return "Regular Task";
   if (task.taskType === "email") return "Email Task";
-  if (task.isApprovalTask || task.taskType === "approval") return "Approval Task";
-  if (task.isRecurring || task.recurringFromTaskId || task.taskType === "recurring") return "Recurring Task";
-  if (task.isMilestone || task.taskType === "milestone" || task.mainTaskType === "milestone") return "Milestone Task";
+  if (task.isApprovalTask || task.taskType === "approval")
+    return "Approval Task";
+  if (
+    task.isRecurring ||
+    task.recurringFromTaskId ||
+    task.taskType === "recurring"
+  )
+    return "Recurring Task";
+  if (
+    task.isMilestone ||
+    task.taskType === "milestone" ||
+    task.mainTaskType === "milestone"
+  )
+    return "Milestone Task";
   return "Regular Task";
 };
 
 export const isApprovalTask = (task) =>
   task?.isApprovalTask === true || task?.taskType === "approval";
+
+/**
+ * Returns true when an emailConfig object contains actual configured email fields
+ * rather than an empty Mongoose schema default object.
+ */
+export const hasPopulatedEmailConfig = (emailConfig) => {
+  if (!emailConfig || typeof emailConfig !== "object") return false;
+  return Boolean(
+    (emailConfig.subject && String(emailConfig.subject).trim() !== "") ||
+    (emailConfig.body && String(emailConfig.body).trim() !== "") ||
+    (Array.isArray(emailConfig.recipients) &&
+      emailConfig.recipients.length > 0) ||
+    (Array.isArray(emailConfig.variables) &&
+      emailConfig.variables.length > 0) ||
+    emailConfig.attachedFormId ||
+    emailConfig.lastSentAt ||
+    emailConfig.sendCount > 0,
+  );
+};
+
+/**
+ * Determines whether a subtask is an Email Subtask based on its own type flags.
+ * Intentionally ignores mainTaskType (inherited from parent) and empty emailConfig defaults.
+ */
+export const isEmailSubtask = (subtask) => {
+  if (!subtask) return false;
+  return (
+    String(subtask.taskType || "").toLowerCase() === "email" ||
+    String(subtask.subtaskType || "").toLowerCase() === "email" ||
+    subtask.isEmailTask === true ||
+    subtask.classification === "EMAIL"
+  );
+};
 
 export const getStatusColor = (statusCode, companyStatuses = []) => {
   const statusObj = companyStatuses.find((s) => s.code === statusCode);
@@ -62,7 +106,7 @@ export const canEditTaskStatus = (task, currentUser) => {
     task.isRecurring &&
     task.contributors?.some(
       (contributor) =>
-        String(contributor?.id || contributor?._id) === String(currentUser?.id)
+        String(contributor?.id || contributor?._id) === String(currentUser?.id),
     );
   const isCreatorOrAssignee =
     task.assigneeId === currentUser?.id || task.creatorId === currentUser?.id;
@@ -78,7 +122,8 @@ export const canEditTaskStatus = (task, currentUser) => {
 export const canMarkAsCompleted = (task) => {
   if (!task.subtasks?.length) return true;
   return (
-    task.subtasks.filter((s) => s.status !== "DONE" && s.status !== "CANCELLED").length === 0
+    task.subtasks.filter((s) => s.status !== "DONE" && s.status !== "CANCELLED")
+      .length === 0
   );
 };
 
@@ -94,8 +139,12 @@ export const canEditTaskTitle = (task, currentUser) => {
   if (!task) return false;
 
   // 1. Lock check: If status is CANCELLED, REJECTED, TERMINATED, DONE, or COMPLETED, NO ONE can edit title
-  const rawStatus = String(task.status || "").toUpperCase().replace(/[^A-Z]/g, "");
-  const rawAppStatus = String(task.approvalStatus || "").toUpperCase().replace(/[^A-Z]/g, "");
+  const rawStatus = String(task.status || "")
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
+  const rawAppStatus = String(task.approvalStatus || "")
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
 
   const lockedStatuses = [
     "CANCELLED",
@@ -106,7 +155,10 @@ export const canEditTaskTitle = (task, currentUser) => {
     "COMPLETED",
   ];
 
-  if (lockedStatuses.includes(rawStatus) || lockedStatuses.includes(rawAppStatus)) {
+  if (
+    lockedStatuses.includes(rawStatus) ||
+    lockedStatuses.includes(rawAppStatus)
+  ) {
     return false;
   }
 
@@ -125,13 +177,18 @@ export const canEditTaskTitle = (task, currentUser) => {
   const userRoles = Array.isArray(user.role)
     ? user.role
     : Array.isArray(user.roles)
-    ? user.roles
-    : [user.role || user.roles || "employee"];
+      ? user.roles
+      : [user.role || user.roles || "employee"];
 
   const isAdmin = userRoles.some((r) =>
-    ["super_admin", "super-admin", "org_admin", "admin", "company-admin", "tasksetu-admin"].includes(
-      String(r).toLowerCase()
-    )
+    [
+      "super_admin",
+      "super-admin",
+      "org_admin",
+      "admin",
+      "company-admin",
+      "tasksetu-admin",
+    ].includes(String(r).toLowerCase()),
   );
 
   if (isAdmin) return true;
@@ -139,22 +196,33 @@ export const canEditTaskTitle = (task, currentUser) => {
   // 3. Assignee Check: User must be the assignee of the task/subtask
   const currentUserId = String(user.id || user._id || "");
   const currentUserEmail = String(user.email || "").toLowerCase();
-  const currentUserName = `${user.firstName || ""} ${user.lastName || ""}`
-    .trim()
-    .toLowerCase() || String(user.name || "").toLowerCase();
+  const currentUserName =
+    `${user.firstName || ""} ${user.lastName || ""}`.trim().toLowerCase() ||
+    String(user.name || "").toLowerCase();
 
   const assignedToId = String(
-    task.assignedTo?._id || task.assignedTo?.id || task.assignedTo || task.assigneeId || ""
+    task.assignedTo?._id ||
+      task.assignedTo?.id ||
+      task.assignedTo ||
+      task.assigneeId ||
+      "",
   );
   const assignedToEmail = String(task.assignedTo?.email || "").toLowerCase();
   const assigneeName = (
-    typeof task.assignee === "string" ? task.assignee : task.assignee?.name || ""
+    typeof task.assignee === "string"
+      ? task.assignee
+      : task.assignee?.name || ""
   ).toLowerCase();
 
   const isAssignee =
     (currentUserId && assignedToId && currentUserId === assignedToId) ||
-    (currentUserEmail && assignedToEmail && currentUserEmail === assignedToEmail) ||
-    (currentUserName && assigneeName && (assigneeName.includes(currentUserName) || currentUserName.includes(assigneeName)));
+    (currentUserEmail &&
+      assignedToEmail &&
+      currentUserEmail === assignedToEmail) ||
+    (currentUserName &&
+      assigneeName &&
+      (assigneeName.includes(currentUserName) ||
+        currentUserName.includes(assigneeName)));
 
   return Boolean(isAssignee);
 };
@@ -162,7 +230,7 @@ export const canEditTaskTitle = (task, currentUser) => {
 export const checkTaskMatchesDueDateFilter = (
   task,
   dueDateFilter,
-  windowCalendarSpecificDate = null
+  windowCalendarSpecificDate = null,
 ) => {
   if (!dueDateFilter || dueDateFilter === "all") return true;
 
@@ -192,13 +260,13 @@ export const checkTaskMatchesDueDateFilter = (
   const startOfToday = new Date(
     today.getFullYear(),
     today.getMonth(),
-    today.getDate()
+    today.getDate(),
   );
   const startOfDue = new Date(dueYear, dueMonth, dueDateNum);
 
   const msPerDay = 24 * 60 * 60 * 1000;
   const daysDiff = Math.round(
-    (startOfDue.getTime() - startOfToday.getTime()) / msPerDay
+    (startOfDue.getTime() - startOfToday.getTime()) / msPerDay,
   );
 
   switch (dueDateFilter) {
@@ -224,8 +292,8 @@ export const checkTaskMatchesDueDateFilter = (
           today.getDate(),
           today.getHours(),
           today.getMinutes(),
-          today.getSeconds()
-        )
+          today.getSeconds(),
+        ),
       );
       return d < displayNow || d < today || daysDiff < 0;
     }
@@ -280,10 +348,10 @@ export const applyFiltering = (tasks, filters) => {
       const targetId = String(assigneeFilter);
       const directAssigneeId = String(
         task.assigneeId ||
-        task.assignedTo?._id ||
-        task.assignedTo?.id ||
-        task.assignedTo ||
-        ""
+          task.assignedTo?._id ||
+          task.assignedTo?.id ||
+          task.assignedTo ||
+          "",
       );
       const matchesDirect = directAssigneeId === targetId;
 
@@ -297,14 +365,16 @@ export const applyFiltering = (tasks, filters) => {
         task.subtasks.some((st) => {
           const subAssigneeId = String(
             st.assigneeId ||
-            st.assignedTo?._id ||
-            st.assignedTo?.id ||
-            st.assignedTo ||
-            ""
+              st.assignedTo?._id ||
+              st.assignedTo?.id ||
+              st.assignedTo ||
+              "",
           );
           if (subAssigneeId === targetId) return true;
           if (assigneeFilterName && typeof st.assignee === "string") {
-            return st.assignee.toLowerCase().includes(assigneeFilterName.toLowerCase());
+            return st.assignee
+              .toLowerCase()
+              .includes(assigneeFilterName.toLowerCase());
           }
           return false;
         });
@@ -321,12 +391,28 @@ export const applyFiltering = (tasks, filters) => {
 
     const matchesStatus = (() => {
       if (!statusFilter || statusFilter === "all") return true;
-      const sTask = String(task.status || "").trim().toUpperCase();
-      const sFilter = String(statusFilter || "").trim().toUpperCase();
+      const sTask = String(task.status || "")
+        .trim()
+        .toUpperCase();
+      const sFilter = String(statusFilter || "")
+        .trim()
+        .toUpperCase();
       if (sTask === sFilter) return true;
-      if (["DONE", "COMPLETED"].includes(sFilter) && ["DONE", "COMPLETED"].includes(sTask)) return true;
-      if (["INPROGRESS", "IN_PROGRESS", "DOING"].includes(sFilter) && ["INPROGRESS", "IN_PROGRESS", "DOING"].includes(sTask)) return true;
-      if (["CANCELLED", "CANCELED"].includes(sFilter) && ["CANCELLED", "CANCELED"].includes(sTask)) return true;
+      if (
+        ["DONE", "COMPLETED"].includes(sFilter) &&
+        ["DONE", "COMPLETED"].includes(sTask)
+      )
+        return true;
+      if (
+        ["INPROGRESS", "IN_PROGRESS", "DOING"].includes(sFilter) &&
+        ["INPROGRESS", "IN_PROGRESS", "DOING"].includes(sTask)
+      )
+        return true;
+      if (
+        ["CANCELLED", "CANCELED"].includes(sFilter) &&
+        ["CANCELLED", "CANCELED"].includes(sTask)
+      )
+        return true;
       return false;
     })();
 
@@ -339,7 +425,7 @@ export const applyFiltering = (tasks, filters) => {
     const matchesDueDate = checkTaskMatchesDueDateFilter(
       task,
       dueDateFilter,
-      windowCalendarSpecificDate
+      windowCalendarSpecificDate,
     );
 
     const matchesCompletedToday = (() => {
@@ -377,7 +463,8 @@ export const getCreatorRole = (task) => {
     if (!val) return;
     if (Array.isArray(val)) {
       val.forEach((r) => {
-        if (typeof r === "string" && r.trim()) allRoles.push(r.toLowerCase().trim());
+        if (typeof r === "string" && r.trim())
+          allRoles.push(r.toLowerCase().trim());
       });
     } else if (typeof val === "string" && val.trim()) {
       allRoles.push(val.toLowerCase().trim());
@@ -397,8 +484,18 @@ export const getCreatorRole = (task) => {
 
   // 3. Resolve role by hierarchy
   if (allRoles.length > 0) {
-    if (allRoles.some((r) => ["super_admin", "super-admin", "tasksetu-admin"].includes(r))) return "super_admin";
-    if (allRoles.some((r) => ["org_admin", "org-admin", "admin", "company-admin"].includes(r))) return "org_admin";
+    if (
+      allRoles.some((r) =>
+        ["super_admin", "super-admin", "tasksetu-admin"].includes(r),
+      )
+    )
+      return "super_admin";
+    if (
+      allRoles.some((r) =>
+        ["org_admin", "org-admin", "admin", "company-admin"].includes(r),
+      )
+    )
+      return "org_admin";
     if (allRoles.includes("manager")) return "manager";
     if (allRoles.includes("employee")) return "employee";
     if (allRoles.includes("individual")) return "individual";
@@ -418,7 +515,11 @@ export const getCreatorDisplayName = (task) => {
     if (task.createdBy.name) return task.createdBy.name;
     if (task.createdBy.email) return task.createdBy.email;
   }
-  if (typeof task.createdBy === "string" && task.createdBy.length > 0 && !/^[0-9a-fA-F]{24}$/.test(task.createdBy)) {
+  if (
+    typeof task.createdBy === "string" &&
+    task.createdBy.length > 0 &&
+    !/^[0-9a-fA-F]{24}$/.test(task.createdBy)
+  ) {
     return task.createdBy;
   }
   if (task.creatorName) return task.creatorName;
@@ -441,7 +542,8 @@ export const getCreatorRoleInfo = (task) => {
       role: "org_admin",
       label: "Org Admin",
       shortLabel: "Org Admin",
-      colorClass: "bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200",
+      colorClass:
+        "bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200",
       badgeClass: "bg-purple-50 text-purple-700 border-purple-300",
     },
     manager: {
@@ -455,14 +557,16 @@ export const getCreatorRoleInfo = (task) => {
       role: "employee",
       label: "Employee",
       shortLabel: "Employee",
-      colorClass: "bg-emerald-100 text-emerald-700 border-emerald-200 hover:bg-emerald-200",
+      colorClass:
+        "bg-emerald-100 text-emerald-700 border-emerald-200 hover:bg-emerald-200",
       badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-300",
     },
     individual: {
       role: "individual",
       label: "Individual",
       shortLabel: "Individual",
-      colorClass: "bg-amber-100 text-amber-700 border-amber-200 hover:bg-amber-200",
+      colorClass:
+        "bg-amber-100 text-amber-700 border-amber-200 hover:bg-amber-200",
       badgeClass: "bg-amber-50 text-amber-700 border-amber-300",
     },
   };
@@ -478,4 +582,4 @@ export const getCreatorRoleInfo = (task) => {
     creatorName,
     tooltip,
   };
-};
+};

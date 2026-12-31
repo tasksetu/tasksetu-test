@@ -21,11 +21,15 @@ import licenseManagementRoutes from "./routes/licenseManagementRoutes.js"; // Li
 import { seatManagementRoutes } from "./routes/seatManagementRoutes.js";
 import emailToTaskRoutes from "./routes/emailToTaskRoutes.js";
 import supportRoutes from "./routes/supportRoutes.js";
+import contactRoutes from "./routes/contactRoutes.js";
 import superAdminDashboardRoutes from "./routes/superAdminDashboardRoutes.js";
 import superAdminRoutes from "./routes/superAdminRoutes.js";
 import cronDebugRoutes from "./routes/cronDebugRoutes.js"; // ✅ NEW: Cron debug & test routes
 import workflowRoutes from "./routes/workflowRoutes.js"; // ✅ Workflow Engine routes
 import processBuilderRoutes from "./process-builder/processBuilderRoutes.js"; // ✅ Process Builder routes
+import storageRoutes from "./routes/storageRoutes.js";
+import superAdminStorageRoutes from "./routes/superAdminStorageRoutes.js";
+import { ensureStorageDefaults } from "./services/storageQuotaService.js";
 // Import from centralized models.js to avoid duplicate model compilation
 import { FormCategory, FormTag } from "./models.js";
 import { FormVersion } from "./modals/formVersionModal.js";
@@ -118,7 +122,8 @@ app.use((err: any, req: any, res: any, next: any) => {
     if (err.code === "LIMIT_FILE_SIZE") {
       return res.status(413).json({
         success: false,
-        message: "File too large. Maximum size allowed is 2MB per attachment.",
+        code: "FILE_TOO_LARGE",
+        message: "Uploaded file exceeds the maximum allowed upload size.",
       });
     }
     return res.status(400).json({
@@ -138,10 +143,13 @@ const corsOptions = {
   origin: [
     "http://localhost:3000", // Dev frontend (Vite)
     "http://localhost:5173", // Alt Vite port
+    "http://localhost:5174", // Landing Vite port
     "http://127.0.0.1:3000",
     "http://127.0.0.1:5173",
-    "https://tasksetu.shrawantravels.com", // Production
-    "https://www.tasksetu.shrawantravels.com",
+    "https://tasksetu.com",
+    "https://www.tasksetu.com",
+    "https://tasksetu.app",
+    "https://www.tasksetu.app",
   ],
   credentials: true, // Allow cookies/auth headers
   optionsSuccessStatus: 200, // For legacy browsers
@@ -150,13 +158,23 @@ const corsOptions = {
   maxAge: 86400, // 24 hours
 };
 
+// Allow public Contact Us preflight requests from any landing-page origin
+app.options(
+  "/api/contact",
+  cors({
+    origin: true,
+    methods: ["GET", "POST", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+  }),
+);
+
 app.use(cors(corsOptions));
 
 // Increase payload limit for file uploads (base64 encoded files can be large)
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: false, limit: "50mb" }));
 
-// Serve uploaded files statically (except task-attachments and form-submissions which require auth)
+// Serve uploaded files statically (except private user/task/form paths which require auth)
 // Block direct access to task-attachments - must use authenticated API routes
 app.use("/uploads/task-attachments", (_req, res) => {
   res
@@ -176,6 +194,20 @@ app.use("/uploads/form-submissions", (_req, res) => {
       message:
         "Access denied. Use authenticated API to access form submission files.",
     });
+});
+
+// Block direct access to private user/organization R2 keys (only profile avatars & org logos are renderable via <img>)
+app.use("/uploads", (req, res, next) => {
+  const rel = req.path.replace(/^\/+/, "");
+  const isScopedPrivatePath = rel.startsWith("organizations/") || rel.startsWith("users/");
+  const isAllowedMedia = rel.includes("/profile/") || rel.includes("/logos/");
+  if (isScopedPrivatePath && !isAllowedMedia) {
+    return res.status(403).json({
+      success: false,
+      message: "Access denied. Use authenticated storage API to access private files.",
+    });
+  }
+  next();
 });
 
 // Serve uploaded files exclusively from Cloudflare R2 (no local storage fallback)
@@ -321,6 +353,9 @@ const connectToMongoDB = async () => {
       // Register Support routes
       app.use("/api/support", supportRoutes);
 
+      // Register Contact Us routes
+      app.use("/api/contact", contactRoutes);
+
       // ✅ NEW: Cron debug & manual trigger routes (admin only)
       app.use("/api/cron", cronDebugRoutes);
 
@@ -331,6 +366,12 @@ const connectToMongoDB = async () => {
       // ✅ Process Builder routes
       app.use("/api/process-builder", processBuilderRoutes);
       console.log("✅ Process Builder routes registered at /api/process-builder");
+
+      // ✅ Storage Management System routes
+      await ensureStorageDefaults();
+      app.use("/api/storage", storageRoutes);
+      app.use("/api/admin/storage", superAdminStorageRoutes);
+      console.log("✅ Storage Management routes registered at /api/storage & /api/admin/storage");
     } catch (routeError) {
       console.error("Error registering routes:", routeError);
       throw routeError;

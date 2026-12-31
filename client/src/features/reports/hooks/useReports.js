@@ -54,6 +54,13 @@ const createReactQueryHook = (queryKeyPrefix, endpoint) => {
         if (effectiveFilters.user) params.append('user', effectiveFilters.user);
         if (effectiveFilters.team) params.append('department', effectiveFilters.team);
         if (effectiveFilters.department) params.append('department', effectiveFilters.department);
+        if (effectiveFilters.templateId) params.append('templateId', effectiveFilters.templateId);
+        if (effectiveFilters.instanceStatus) params.append('instanceStatus', effectiveFilters.instanceStatus);
+        if (effectiveFilters.search) params.append('search', effectiveFilters.search);
+        if (effectiveFilters.overdueOnly) params.append('overdueOnly', 'true');
+        if (effectiveFilters.riskOnly) params.append('riskOnly', 'true');
+        if (effectiveFilters.page) params.append('page', effectiveFilters.page);
+        if (effectiveFilters.limit) params.append('limit', effectiveFilters.limit);
 
         return fetchWithAuth(`${endpoint}?${params.toString()}`);
       },
@@ -117,6 +124,10 @@ export const useWorkloadDistributionReport = createReactQueryHook('workloadDistr
 // 10. Organization Analytics
 export const useOrganizationAnalytics = createReactQueryHook('organizationAnalytics', '/api/reports/organization-analytics');
 export const useOrganizationAnalyticsReport = useOrganizationAnalytics;
+
+// 11. Process Builder Analytics & Drill-Down Instances
+export const useProcessBuilderReport = createReactQueryHook('processBuilderReport', '/api/reports/process-builder');
+export const useProcessBuilderInstances = createReactQueryHook('processBuilderInstances', '/api/reports/process-builder/instances');
 
 /**
  * Hook for exporting reports

@@ -40,6 +40,8 @@ import {
   FileSpreadsheet,
   Trash2,
   Award,
+  HardDrive,
+  FolderOpen,
 } from "lucide-react";
 import {
   ApprovalTaskIcon,
@@ -168,6 +170,29 @@ const baseItems = {
     icon: Layers,
     path: "/process-builder",
   },
+  storageUser: {
+    id: "storage",
+    label: "Storage",
+    icon: HardDrive,
+    children: [
+      { id: "my-storage", label: "My Storage", icon: HardDrive, path: "/storage" },
+      { id: "my-files", label: "My Files", icon: FolderOpen, path: "/storage/files" },
+      { id: "recycle-bin", label: "Recycle Bin", icon: Trash2, path: "/storage/recycle-bin" },
+      { id: "storage-analytics", label: "Storage Analytics", icon: BarChart3, path: "/storage/analytics" },
+    ],
+  },
+  storageOrgAdmin: {
+    id: "storage",
+    label: "Storage",
+    icon: HardDrive,
+    children: [
+      { id: "my-storage", label: "My Storage", icon: HardDrive, path: "/storage" },
+      { id: "my-files", label: "My Files", icon: FolderOpen, path: "/storage/files" },
+      { id: "recycle-bin", label: "Recycle Bin", icon: Trash2, path: "/storage/recycle-bin" },
+      { id: "storage-analytics", label: "Storage Analytics", icon: BarChart3, path: "/storage/analytics" },
+      { id: "org-storage", label: "Org Storage", icon: Building2, path: "/admin/storage" },
+    ],
+  },
   // Settings for employee & manager (view only)
   settingsViewOnly: {
     id: "settings",
@@ -268,6 +293,7 @@ export const sidebarMenus = {
     baseItems.reportsBasic,
     baseItems.form,
     baseItems.processBuilder,
+    baseItems.storageUser,
     baseItems.settingsViewOnly,
     baseItems.help,
     baseItems.logout,
@@ -284,6 +310,7 @@ export const sidebarMenus = {
     baseItems.reportsBasic,
     baseItems.form,
     baseItems.processBuilder,
+    baseItems.storageUser,
     baseItems.settingsManagement, // Individual users manage their own subscription
     baseItems.help,
     baseItems.logout,
@@ -301,6 +328,7 @@ export const sidebarMenus = {
     baseItems.reportsManagerAdmin,
     baseItems.form,
     baseItems.processBuilder,
+    baseItems.storageOrgAdmin,
     baseItems.settingsViewOnly,
     baseItems.help,
     baseItems.logout,
@@ -355,6 +383,7 @@ export const sidebarMenus = {
     },
     baseItems.form,
     baseItems.processBuilder,
+    baseItems.storageOrgAdmin,
     baseItems.settingsManagement,
     baseItems.help,
     baseItems.logout,
@@ -409,6 +438,7 @@ export const sidebarMenus = {
     },
     baseItems.form,
     baseItems.processBuilder,
+    baseItems.storageOrgAdmin,
     baseItems.settingsManagement,
     baseItems.help,
     baseItems.logout,

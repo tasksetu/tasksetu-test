@@ -638,8 +638,16 @@ export default function EditProfile() {
       // STEP 5: Navigate to dashboard
       // Cache is guaranteed to have fresh data (from setQueryData)
       // Server has validated the change (from refetch)
-      console.log("🎯 Redirecting to /dashboard with fresh user data");
-      setLocation("/dashboard");
+      const isSuperAdminRoute =
+        window.location.pathname.startsWith("/super-admin") ||
+        (Array.isArray(currentUser?.role)
+          ? currentUser.role.includes("super_admin")
+          : currentUser?.role === "super_admin");
+      const redirectTarget = isSuperAdminRoute
+        ? "/super-admin/dashboard"
+        : "/dashboard";
+      console.log(`🎯 Redirecting to ${redirectTarget} with fresh user data`);
+      setLocation(redirectTarget);
     },
     onError: (error) => {
       setFormData({
@@ -1141,6 +1149,8 @@ export default function EditProfile() {
   const getRoleDisplayName = (role) => {
     if (!role) return "User";
     const names = {
+      super_admin: "Super Admin",
+      superadmin: "Super Admin",
       org_admin: "Org Admin",
       admin: "Org Admin",
       manager: "Manager",

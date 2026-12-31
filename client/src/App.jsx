@@ -50,6 +50,7 @@ import NotificationSystem from "./pages/super-admin/NotificationSystem";
 import ComplianceCenter from "./pages/super-admin/ComplianceCenter";
 import SupportOps from "./pages/super-admin/SupportOps";
 import AdminSupportTickets from "./pages/super-admin/AdminSupportTickets";
+import ContactQueries from "./pages/super-admin/ContactQueries";
 import PlatformDashboard from "./pages/super-admin/PlatformDashboard";
 import PlatformHealth from "./pages/super-admin/PlatformHealth";
 import CompanyStatus from "./pages/super-admin/CompanyStatus";
@@ -74,6 +75,8 @@ import VerifyEmail from "./pages/auth/VerifyEmail";
 import VerifySuperAdmin from "./pages/auth/VerifySuperAdmin";
 import RegistrationSuccess from "./pages/auth/RegistrationSuccess";
 import TaskChangeActionPage from "./pages/TaskChangeActionPage";
+import Terms from "./pages/Terms";
+import Privacy from "./pages/Privacy";
 
 // Licensing & Subscription Components
 import LicenseManagementPage from "./features/licensing/pages/LicenseManagementPage";
@@ -86,6 +89,7 @@ import UpgradePage from "./features/licensing/pages/UpgradePage";
 import LicensePage from "./pages/settings/LicensePage";
 import LicensePlansManagement from "./components/super-admin/LicensePlansManagement";
 import LicenseManagement from "./components/super-admin/LicenseManagement";
+import CouponManagement from "./components/super-admin/CouponManagement";
 import { AdminLicenseControl } from "./components/super-admin/AdminLicenseControl";
 
 // Role Protection Components
@@ -146,6 +150,20 @@ import EditProfile from "./pages/EditProfile";
 import HelpSupport from "./pages/HelpSupport";
 import Documentation from "./pages/Documentation";
 import SuperAdminCompanyDetails from "./pages/super-admin/SuperAdminCompanyDetails";
+
+// Storage Management System Pages
+import MyStoragePage from "./pages/storage/MyStoragePage";
+import MyFilesPage from "./pages/storage/MyFilesPage";
+import RecycleBinPage from "./pages/storage/RecycleBinPage";
+import StorageAnalyticsPage from "./pages/storage/StorageAnalyticsPage";
+import OrgStorageOverviewPage from "./pages/storage/OrgStorageOverviewPage";
+import MemberStorageDetailPage from "./pages/storage/MemberStorageDetailPage";
+import SuperAdminStorageDashboard from "./pages/super-admin/storage/SuperAdminStorageDashboard";
+import StoragePlanConfigPage from "./pages/super-admin/storage/StoragePlanConfigPage";
+import StorageSecurityPage from "./pages/super-admin/storage/StorageSecurityPage";
+import StorageTransactionsPage from "./pages/super-admin/storage/StorageTransactionsPage";
+import StorageReconciliationPage from "./pages/super-admin/storage/StorageReconciliationPage";
+import PlatformConsumptionPage from "./pages/super-admin/storage/PlatformConsumptionPage";
 
 // User Role Check Component
 
@@ -450,6 +468,10 @@ function App() {
               {/* Root Route - Role-based redirect */}
               <Route path="/" component={RoleBasedRedirect} />
 
+              {/* Public Legal Pages */}
+              <Route path="/terms" component={Terms} />
+              <Route path="/privacy" component={Privacy} />
+
               {/* Public Authentication Routes - No Layout */}
               <Route path="/register" component={Register} />
 
@@ -616,6 +638,15 @@ function App() {
                 </SuperAdminLayout>
               </Route>
 
+              <Route path="/super-admin/coupons">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={CouponManagement}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+
               {/* New Super Admin System Routes */}
               <Route path="/super-admin/feature-flags">
                 <SuperAdminLayout>
@@ -649,10 +680,68 @@ function App() {
                   />
                 </SuperAdminLayout>
               </Route>
+              <Route path="/super-admin/contact-queries">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={ContactQueries}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
               <Route path="/super-admin/error-logs">
                 <SuperAdminLayout>
                   <ProtectedRoute
                     component={SupportOps}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+
+              {/* Super Admin Storage Management Routes */}
+              <Route path="/super-admin/storage">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={SuperAdminStorageDashboard}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+              <Route path="/super-admin/storage/plans">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={StoragePlanConfigPage}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+              <Route path="/super-admin/storage/security">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={StorageSecurityPage}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+              <Route path="/super-admin/storage/transactions">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={StorageTransactionsPage}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+              <Route path="/super-admin/storage/reconciliation">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={StorageReconciliationPage}
+                    allowedRoles={["super_admin"]}
+                  />
+                </SuperAdminLayout>
+              </Route>
+              <Route path="/super-admin/storage/consumption">
+                <SuperAdminLayout>
+                  <ProtectedRoute
+                    component={PlatformConsumptionPage}
                     allowedRoles={["super_admin"]}
                   />
                 </SuperAdminLayout>
@@ -1280,6 +1369,80 @@ function App() {
                   <ProtectedRoute
                     component={PurchaseUpgradePage}
                     allowedRoles={["org_admin", "individual"]}
+                  />
+                </AdminLayout>
+              </Route>
+
+              {/* User & Organization Storage Management Routes */}
+              <Route path="/storage">
+                <AdminLayout>
+                  <ProtectedRoute
+                    component={MyStoragePage}
+                    allowedRoles={[
+                      "org_admin",
+                      "admin",
+                      "manager",
+                      "individual",
+                      "employee",
+                    ]}
+                  />
+                </AdminLayout>
+              </Route>
+              <Route path="/storage/files">
+                <AdminLayout>
+                  <ProtectedRoute
+                    component={MyFilesPage}
+                    allowedRoles={[
+                      "org_admin",
+                      "admin",
+                      "manager",
+                      "individual",
+                      "employee",
+                    ]}
+                  />
+                </AdminLayout>
+              </Route>
+              <Route path="/storage/recycle-bin">
+                <AdminLayout>
+                  <ProtectedRoute
+                    component={RecycleBinPage}
+                    allowedRoles={[
+                      "org_admin",
+                      "admin",
+                      "manager",
+                      "individual",
+                      "employee",
+                    ]}
+                  />
+                </AdminLayout>
+              </Route>
+              <Route path="/storage/analytics">
+                <AdminLayout>
+                  <ProtectedRoute
+                    component={StorageAnalyticsPage}
+                    allowedRoles={[
+                      "org_admin",
+                      "admin",
+                      "manager",
+                      "individual",
+                      "employee",
+                    ]}
+                  />
+                </AdminLayout>
+              </Route>
+              <Route path="/admin/storage">
+                <AdminLayout>
+                  <ProtectedRoute
+                    component={OrgStorageOverviewPage}
+                    allowedRoles={["org_admin", "admin", "manager"]}
+                  />
+                </AdminLayout>
+              </Route>
+              <Route path="/admin/storage/members/:userId">
+                <AdminLayout>
+                  <ProtectedRoute
+                    component={MemberStorageDetailPage}
+                    allowedRoles={["org_admin", "admin", "manager"]}
                   />
                 </AdminLayout>
               </Route>

@@ -220,24 +220,26 @@ fileStoreSchema.methods.isSignedUrlExpired = function () {
   return new Date() > this.signed_url_expiry;
 };
 
-// Method to generate signed URL (for S3 or local with token)
+// Method to generate signed URL (for S3/R2 or local with token)
 fileStoreSchema.methods.generateSignedUrl = async function (expiryMinutes = 15) {
-  if (this.storage_type === "S3") {
-    // TODO: Implement S3 presigned URL generation
-    // const s3 = new AWS.S3();
-    // const url = await s3.getSignedUrlPromise('getObject', {
-    //   Bucket: this.s3_bucket,
-    //   Key: this.s3_key,
-    //   Expires: expiryMinutes * 60
-    // });
-    // this.signed_url = url;
-    // this.signed_url_expiry = new Date(Date.now() + expiryMinutes * 60 * 1000);
-  } else {
-    // For local storage, generate a temporary token
-    const token = crypto.randomBytes(32).toString("hex");
-    this.signed_url = `/api/files/download/${this.file_id}?token=${token}`;
-    this.signed_url_expiry = new Date(Date.now() + expiryMinutes * 60 * 1000);
+  if (this.storage_type === "S3" && this.s3_key) {
+    const { getSignedUrlForGetObject, isR2Enabled } = await import("../services/r2Storage.js");
+    if (isR2Enabled()) {
+      const url = await getSignedUrlForGetObject(this.s3_key, {
+        expiresIn: expiryMinutes * 60,
+        responseContentType: this.mime_type || "application/octet-stream",
+      });
+      if (url) {
+        this.signed_url = url;
+        this.signed_url_expiry = new Date(Date.now() + expiryMinutes * 60 * 1000);
+        await this.save();
+        return this.signed_url;
+      }
+    }
   }
+  const token = crypto.randomBytes(32).toString("hex");
+  this.signed_url = `/api/files/download/${this.file_id}?token=${token}`;
+  this.signed_url_expiry = new Date(Date.now() + expiryMinutes * 60 * 1000);
   await this.save();
   return this.signed_url;
 };

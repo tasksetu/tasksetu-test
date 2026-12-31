@@ -29,6 +29,9 @@ import {
   validateLicenseChange,    // 🆕 NEW v3
   getOrganizationUsersWithLicenses,
   createCoupon,             // 🆕 NEW
+  getAllCoupons,
+  updateCoupon,
+  deleteCoupon,
 } from '../controllers/licenseController.js';
 import {
   getLicensePoolStatus,
@@ -286,7 +289,32 @@ router.post(
 router.post(
   '/create-coupon',
   authenticateToken,
+  roleAuth(['super_admin']),
   createCoupon
+);
+
+// Get all coupons (super admin only)
+router.get(
+  '/coupons',
+  authenticateToken,
+  roleAuth(['super_admin']),
+  getAllCoupons
+);
+
+// Update a coupon (super admin only)
+router.put(
+  '/coupons/:id',
+  authenticateToken,
+  roleAuth(['super_admin']),
+  updateCoupon
+);
+
+// Delete a coupon (super admin only)
+router.delete(
+  '/coupons/:id',
+  authenticateToken,
+  roleAuth(['super_admin']),
+  deleteCoupon
 );
 
 export default router;

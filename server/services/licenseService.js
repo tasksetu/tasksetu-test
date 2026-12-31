@@ -83,6 +83,9 @@ const getUserLicense = async (userId) => {
             created_at: null,
           };
           await user.save({ validateBeforeSave: false });
+          import("./storageQuotaService.js")
+            .then((m) => m.syncUserStorageQuota(userId))
+            .catch(() => {});
 
           return getUserLicense(userId); // Recurse to evaluate newly assigned license
         }
@@ -114,6 +117,9 @@ const getUserLicense = async (userId) => {
           user.license_instance_id = null;
           user.license_code = "EXPLORE";
           await user.save({ validateBeforeSave: false });
+          import("./storageQuotaService.js")
+            .then((m) => m.syncUserStorageQuota(userId))
+            .catch(() => {});
 
           return {
             license_code: "EXPLORE",
@@ -1653,6 +1659,13 @@ export const assignLicenseToUser = async (
     await session.commitTransaction();
     session.endSession();
 
+    try {
+      const { syncUserStorageQuota } = await import("./storageQuotaService.js");
+      await syncUserStorageQuota(targetUserId, { performedBy: adminUserId });
+    } catch (syncErr) {
+      console.warn("[LICENSE SERVICE] Storage sync after assign failed:", syncErr.message);
+    }
+
     return {
       success: true,
       reason: "ASSIGNED",
@@ -1780,6 +1793,13 @@ export const unassignLicenseFromUser = async (adminUserId, targetUserId) => {
 
     await session.commitTransaction();
     session.endSession();
+
+    try {
+      const { syncUserStorageQuota } = await import("./storageQuotaService.js");
+      await syncUserStorageQuota(targetUserId, { performedBy: adminUserId });
+    } catch (syncErr) {
+      console.warn("[LICENSE SERVICE] Storage sync after unassign failed:", syncErr.message);
+    }
 
     return {
       success: true,

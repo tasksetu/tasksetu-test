@@ -77,6 +77,98 @@ const taskStatusSchema = new mongoose.Schema(
   },
 );
 
+// Email Config Sub-Schema (only populated when taskType === "email")
+const emailConfigSchema = new mongoose.Schema(
+  {
+    // Email recipients — supports manual entry and form-field mapping.
+    recipients: [
+      {
+        name: { type: String },
+        email: { type: String },
+        // source: manual = typed in, form = mapped from form field,
+        //         previous_form = mapped from a previous task's form response,
+        //         form_submission = imported from form response submissions
+        source: {
+          type: String,
+          enum: ["manual", "form", "previous_form", "form_submission"],
+          default: "manual",
+        },
+        // Per-recipient custom variable key-value pairs (Case I & Case II)
+        variables: {
+          type: Map,
+          of: String,
+          default: {},
+        },
+        // For source=form: which form and field to pull the email from
+        formId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Form",
+          default: null,
+          set: (v) => (v === "" ? null : v),
+        },
+        fieldId: { type: String, default: null },
+        // For source=previous_form: which sibling task's form response
+        previousTaskId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Task",
+          default: null,
+          set: (v) => (v === "" ? null : v),
+        },
+      },
+    ],
+
+    // Email subject (can be the task name or a custom value)
+    subject: { type: String, default: null },
+
+    // HTML email body template.
+    // Supports dynamic variables: {variableKey}
+    body: { type: String, default: null },
+
+    // Variable definitions for template substitution.
+    // Maximum 10 variables per spec.
+    variables: [
+      {
+        key: { type: String },           // Template key, e.g. "VendorName"
+        label: { type: String },          // Display label
+        // Where to source the variable value from:
+        // "current_form" = current task's form, "form_library" = a specific form
+        mappedFrom: {
+          type: String,
+          enum: ["current_form", "form_library", "previous_form", "static"],
+          default: "static",
+        },
+        formId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Form",
+          default: null,
+          set: (v) => (v === "" ? null : v),
+        },
+        fieldId: { type: String, default: null },
+        staticValue: { type: String, default: null }, // for mappedFrom=static
+      },
+    ],
+
+    // If set, a secure public URL will be generated and appended to the email.
+    // Recipients can submit this form without a Tasksetu account.
+    attachedFormId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Form",
+      default: null,
+      set: (v) => (v === "" ? null : v),
+    },
+    formLinkEnabled: { type: Boolean, default: false },
+
+    // Auto-Complete this email task after N days (overrides task-level config).
+    autoComplete: { type: Boolean, default: false },
+    autoCompleteAfterDays: { type: Number, default: null },
+
+    // Tracks how many times the email has been sent/re-sent
+    sendCount: { type: Number, default: 0 },
+    lastSentAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
+
 // Task Schema
 const taskSchema = new mongoose.Schema(
   {
@@ -651,91 +743,8 @@ const taskSchema = new mongoose.Schema(
     // Stored on the task itself so the WorkflowEngine can render/send without
     // joining another collection.
     emailConfig: {
-      // Email recipients — supports manual entry and form-field mapping.
-      recipients: [
-        {
-          name: { type: String },
-          email: { type: String },
-          // source: manual = typed in, form = mapped from form field,
-          //         previous_form = mapped from a previous task's form response,
-          //         form_submission = imported from form response submissions
-          source: {
-            type: String,
-            enum: ["manual", "form", "previous_form", "form_submission"],
-            default: "manual",
-          },
-          // Per-recipient custom variable key-value pairs (Case I & Case II)
-          variables: {
-            type: Map,
-            of: String,
-            default: {},
-          },
-          // For source=form: which form and field to pull the email from
-          formId: {
-            type: mongoose.Schema.Types.ObjectId,
-            ref: "Form",
-            default: null,
-            set: (v) => (v === "" ? null : v),
-          },
-          fieldId: { type: String, default: null },
-          // For source=previous_form: which sibling task's form response
-          previousTaskId: {
-            type: mongoose.Schema.Types.ObjectId,
-            ref: "Task",
-            default: null,
-            set: (v) => (v === "" ? null : v),
-          },
-        },
-      ],
-
-      // Email subject (can be the task name or a custom value)
-      subject: { type: String, default: null },
-
-      // HTML email body template.
-      // Supports dynamic variables: {variableKey}
-      body: { type: String, default: null },
-
-      // Variable definitions for template substitution.
-      // Maximum 10 variables per spec.
-      variables: [
-        {
-          key: { type: String },           // Template key, e.g. "VendorName"
-          label: { type: String },          // Display label
-          // Where to source the variable value from:
-          // "current_form" = current task's form, "form_library" = a specific form
-          mappedFrom: {
-            type: String,
-            enum: ["current_form", "form_library", "previous_form", "static"],
-            default: "static",
-          },
-          formId: {
-            type: mongoose.Schema.Types.ObjectId,
-            ref: "Form",
-            default: null,
-            set: (v) => (v === "" ? null : v),
-          },
-          fieldId: { type: String, default: null },
-          staticValue: { type: String, default: null }, // for mappedFrom=static
-        },
-      ],
-
-      // If set, a secure public URL will be generated and appended to the email.
-      // Recipients can submit this form without a Tasksetu account.
-      attachedFormId: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "Form",
-        default: null,
-        set: (v) => (v === "" ? null : v),
-      },
-      formLinkEnabled: { type: Boolean, default: false },
-
-      // Auto-Complete this email task after N days (overrides task-level config).
-      autoComplete: { type: Boolean, default: false },
-      autoCompleteAfterDays: { type: Number, default: null },
-
-      // Tracks how many times the email has been sent/re-sent
-      sendCount: { type: Number, default: 0 },
-      lastSentAt: { type: Date, default: null },
+      type: emailConfigSchema,
+      default: null,
     },
 
     // ─── Performance & Reporting Audit Trail Fields ─────────────────────────
@@ -798,6 +807,33 @@ const taskSchema = new mongoose.Schema(
         markedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
       },
     ],
+    // Process Builder & Task Source Tracking Fields (additive, safe defaults)
+    source: {
+      type: String,
+      enum: ["manual", "email", "api", "quick-task", "form", "process-builder"],
+      default: "manual",
+    },
+    isProcessBuilderTask: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    processTemplateId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ProcessTemplate",
+      default: null,
+      index: true,
+    },
+    processStepId: {
+      type: String,
+      default: null,
+    },
+    licenseInstanceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "LicenseInstance",
+      default: null,
+      index: true,
+    },
   },
   {
     timestamps: true,

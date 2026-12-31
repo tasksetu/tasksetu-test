@@ -99,7 +99,18 @@ export const useTaskOperations = ({
   const handleDeleteTask = useCallback(
     async (taskId) => {
       try {
-        const task = apiTasks.find((t) => t.id === taskId || t._id === taskId);
+        let task = apiTasks.find((t) => t.id === taskId || t._id === taskId);
+        if (!task) {
+          for (const parent of apiTasks) {
+            const nested = parent.recurringInstances?.find(
+              (inst) => inst.id === taskId || inst._id === taskId,
+            );
+            if (nested) {
+              task = nested;
+              break;
+            }
+          }
+        }
         if (!task) {
           showErrorToast?.("Task not found");
           return;
@@ -111,7 +122,20 @@ export const useTaskOperations = ({
         });
 
         if (response.data?.success) {
-          setApiTasks((prev) => prev.filter((t) => t.id !== taskId && t._id !== taskId));
+          setApiTasks((prev) =>
+            prev
+              .filter((t) => t.id !== taskId && t._id !== taskId)
+              .map((t) =>
+                t.recurringInstances
+                  ? {
+                      ...t,
+                      recurringInstances: t.recurringInstances.filter(
+                        (inst) => inst.id !== taskId && inst._id !== taskId,
+                      ),
+                    }
+                  : t,
+              ),
+          );
           showSuccessToast?.(`Task "${task.title}" deleted`);
           await refetchTasks?.();
         } else {
@@ -128,21 +152,62 @@ export const useTaskOperations = ({
     async (selectedTaskIds, selectedTaskObjects) => {
       try {
         const token = localStorage.getItem("token");
-        const deletePromises = selectedTaskObjects.map((task) =>
-          axios.delete(`/api/tasks/delete/${task._id || task.id}`, {
+        const deletePromises = selectedTaskObjects.map(async (task) => {
+          const targetId = task._id || task.id;
+          const res = await axios.delete(`/api/tasks/delete/${targetId}`, {
             headers: { Authorization: `Bearer ${token}` },
-          })
-        );
-        const results = await Promise.allSettled(deletePromises);
-        let successCount = 0;
-        results.forEach((result) => {
-          if (result.status === "fulfilled" && result.value.data?.success) successCount++;
+          });
+          return { id: targetId, ok: Boolean(res.data?.success), message: res.data?.message };
         });
-        setApiTasks((prev) =>
-          prev.filter((task) => !selectedTaskIds.includes(task.id) && !selectedTaskIds.includes(task._id))
-        );
-        showSuccessToast?.(`${successCount} tasks deleted`);
-        await refetchTasks?.();
+        const results = await Promise.allSettled(deletePromises);
+        const deletedIds = new Set();
+        const failedMessages = [];
+
+        results.forEach((result) => {
+          if (result.status === "fulfilled" && result.value.ok) {
+            deletedIds.add(String(result.value.id));
+          } else if (result.status === "fulfilled") {
+            if (result.value.message) failedMessages.push(result.value.message);
+          } else {
+            const msg =
+              result.reason?.response?.data?.message ||
+              result.reason?.message;
+            if (msg) failedMessages.push(msg);
+          }
+        });
+
+        if (deletedIds.size > 0) {
+          setApiTasks((prev) =>
+            prev
+              .filter(
+                (task) =>
+                  !deletedIds.has(String(task.id)) &&
+                  !deletedIds.has(String(task._id)),
+              )
+              .map((task) =>
+                task.recurringInstances
+                  ? {
+                      ...task,
+                      recurringInstances: task.recurringInstances.filter(
+                        (inst) =>
+                          !deletedIds.has(String(inst.id)) &&
+                          !deletedIds.has(String(inst._id)),
+                      ),
+                    }
+                  : task,
+              ),
+          );
+          showSuccessToast?.(
+            `${deletedIds.size} ${deletedIds.size === 1 ? "task" : "tasks"} deleted`,
+          );
+          await refetchTasks?.();
+        }
+
+        if (failedMessages.length > 0) {
+          showErrorToast?.(failedMessages[0]);
+        } else if (deletedIds.size === 0) {
+          showErrorToast?.("No tasks were deleted");
+        }
       } catch (error) {
         showErrorToast?.("Error occurred during bulk delete");
       }

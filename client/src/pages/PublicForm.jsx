@@ -6,12 +6,20 @@ import {
   Loader2,
   RefreshCw,
   ShieldCheck,
+  Send,
+  ArrowLeft,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { FieldRenderer } from "@/components/forms/FieldRenderer";
+import {
+  TaskSetuPublicShell,
+  TaskSetuFormCard,
+  TASKSETU_HEADER_GRADIENT,
+  getResponsiveGridClass,
+  normalizeGridColumns,
+} from "@/components/forms/TaskSetuFormCard";
 
 export default function PublicForm() {
   const [match, params] = useRoute("/forms/public/:token");
@@ -444,81 +452,104 @@ export default function PublicForm() {
   };
 
   // Determine grid layout
-  const gridColumns =
-    form?.settings?.layout === "1-column"
-      ? 1
-      : form?.settings?.layout === "2-columns"
-        ? 2
-        : form?.settings?.layout === "3-columns"
-          ? 3
-          : 1;
+  const gridColumns = normalizeGridColumns(form?.settings?.layout);
+  const fields = form?.fields || [];
+  const inputFieldCount = fields.filter(
+    (f) => !["title", "label", "qr_code"].includes(f.type),
+  ).length;
+  const requiredFieldCount = fields.filter(
+    (f) =>
+      !["title", "label", "qr_code"].includes(f.type) &&
+      (f.isRequired === true || f.required === true),
+  ).length;
 
   // Loading state
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <Card className="w-full max-w-2xl">
-          <CardContent className="flex items-center justify-center py-12">
-            <div className="text-center">
-              <Loader2 className="h-8 w-8 animate-spin mx-auto text-slate-600 mb-3" />
-              <p className="text-slate-600">Loading form...</p>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <TaskSetuPublicShell maxWidthClass="max-w-xl">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 p-10 text-center">
+          <div className="w-12 h-12 rounded-sm bg-blue-50 border border-blue-100 flex items-center justify-center mx-auto mb-4">
+            <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+          </div>
+          <h2 className="text-base font-semibold text-slate-900">
+            Loading Form
+          </h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Preparing your TaskSetu form...
+          </p>
+        </div>
+      </TaskSetuPublicShell>
     );
   }
 
   // Error state
   if (errorMessage && !form) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <Card className="w-full max-w-2xl">
-          <CardContent className="py-12">
-            <Alert variant="destructive">
+      <TaskSetuPublicShell maxWidthClass="max-w-lg">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 overflow-hidden">
+          <div
+            className="px-6 py-5 text-white text-center"
+            style={{ background: TASKSETU_HEADER_GRADIENT }}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wider text-blue-200">
+              TaskSetu Form
+            </p>
+            <h2 className="text-xl font-bold mt-1">Form Unavailable</h2>
+          </div>
+          <div className="p-6 sm:p-8 space-y-5">
+            <Alert variant="destructive" className="rounded-sm">
               <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Error</AlertTitle>
+              <AlertTitle>Unable to Open Form</AlertTitle>
               <AlertDescription>{errorMessage}</AlertDescription>
             </Alert>
-            <div className="mt-6 text-center">
-              <Button variant="outline" onClick={() => navigate("/")}>
+            <div className="text-center">
+              <Button
+                variant="outline"
+                onClick={() => navigate("/")}
+                className="rounded-sm border-slate-300"
+              >
+                <ArrowLeft className="h-4 w-4 mr-1.5" />
                 Go to Home
               </Button>
             </div>
-          </CardContent>
-        </Card>
-      </div>
+          </div>
+        </div>
+      </TaskSetuPublicShell>
     );
   }
 
   // CAPTCHA gate - show before the form if captcha is required and not yet verified
   if (captchaRequired && !captchaVerified) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
-        <Card className="w-full max-w-md">
-          <CardHeader className="text-center border-b">
-            <div className="flex justify-center mb-3">
-              <ShieldCheck className="h-12 w-12 text-blue-600" />
+      <TaskSetuPublicShell maxWidthClass="max-w-md">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 overflow-hidden">
+          <div
+            className="px-6 py-6 text-white text-center"
+            style={{ background: TASKSETU_HEADER_GRADIENT }}
+          >
+            <div className="w-12 h-12 rounded-sm bg-white/15 border border-white/20 flex items-center justify-center mx-auto mb-3">
+              <ShieldCheck className="h-6 w-6 text-blue-100" />
             </div>
-            <CardTitle className="text-xl font-bold text-slate-900">
-              Security Verification
-            </CardTitle>
-            <p className="text-sm text-slate-500 mt-1">
+            <h2 className="text-xl font-bold">Security Verification</h2>
+            <p className="text-xs sm:text-sm text-blue-100/90 mt-1">
               Please solve the challenge below to access the form
             </p>
-          </CardHeader>
-          <CardContent className="pt-6">
+          </div>
+
+          <div className="p-6">
             {captchaLoading ? (
               <div className="flex items-center justify-center py-8">
-                <Loader2 className="h-6 w-6 animate-spin text-slate-500" />
-                <span className="ml-2 text-slate-500">Loading CAPTCHA...</span>
+                <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+                <span className="ml-2 text-sm text-slate-600">
+                  Loading CAPTCHA...
+                </span>
               </div>
             ) : (
               <div className="space-y-4">
                 {/* CAPTCHA Image */}
                 <div className="flex items-center justify-center gap-3">
                   <div
-                    className="border border-slate-200 rounded-sm p-2 bg-white"
+                    className="border border-slate-200 rounded-sm p-2.5 bg-slate-50"
                     dangerouslySetInnerHTML={{ __html: captchaSvg }}
                   />
                   <Button
@@ -526,16 +557,16 @@ export default function PublicForm() {
                     size="icon"
                     onClick={loadCaptcha}
                     title="Load new CAPTCHA"
-                    className="shrink-0"
+                    className="shrink-0 border-slate-300 rounded-sm"
                   >
-                    <RefreshCw className="h-4 w-4" />
+                    <RefreshCw className="h-4 w-4 text-slate-600" />
                   </Button>
                 </div>
 
                 {/* Answer Input */}
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">
-                    Enter the answer:
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                    Enter the answer
                   </label>
                   <Input
                     type="text"
@@ -551,14 +582,14 @@ export default function PublicForm() {
                         handleCaptchaVerify();
                       }
                     }}
-                    className="text-center text-lg font-mono"
+                    className="text-center text-base font-mono rounded-sm border-slate-300 focus-visible:border-blue-600 focus-visible:ring-2 focus-visible:ring-blue-500/20"
                     autoFocus
                   />
                 </div>
 
                 {/* Error Message */}
                 {captchaError && (
-                  <Alert variant="destructive">
+                  <Alert variant="destructive" className="rounded-sm">
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>{captchaError}</AlertDescription>
                   </Alert>
@@ -568,7 +599,7 @@ export default function PublicForm() {
                 <Button
                   onClick={handleCaptchaVerify}
                   disabled={captchaVerifying || !captchaAnswer.trim()}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white"
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-sm h-10 shadow-sm shadow-blue-600/20"
                 >
                   {captchaVerifying ? (
                     <>
@@ -585,103 +616,135 @@ export default function PublicForm() {
                 </p>
               </div>
             )}
-          </CardContent>
-        </Card>
-        <div className="text-center mt-6 text-sm text-slate-500">
-          Powered by TaskSetu Form Builder
+          </div>
         </div>
-      </div>
+      </TaskSetuPublicShell>
     );
   }
 
   // Success state
   if (submitted) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <Card className="w-full max-w-2xl">
-          <CardContent className="py-12">
-            <div className="text-center">
-              <CheckCircle2 className="h-16 w-16 text-green-600 mx-auto mb-3" />
-              <h2 className="text-2xl font-bold text-slate-900 mb-2">
-                {form?.settings?.submitMessage ||
-                  "Thank you for your submission!"}
-              </h2>
-              <p className="text-slate-600 mb-3">
-                Your response has been recorded successfully.
-              </p>
-              {form?.settings?.showResponseSummary && (
-                <div className="bg-slate-100 rounded-sm p-4 mb-3 text-left">
-                  <h3 className="font-semibold text-slate-900 mb-2">
-                    Your Responses:
-                  </h3>
-                  <div className="space-y-2 text-sm">
-                    {form.fields
-                      ?.filter((f) => !["title", "label"].includes(f.type))
-                      .map((field) => {
-                        const value = formData[field.field_code || field.id];
-                        if (!value) return null;
-                        return (
-                          <div key={field.field_code || field.id}>
-                            <span className="font-medium">{field.label}:</span>{" "}
-                            <span className="text-slate-600">
-                              {Array.isArray(value)
-                                ? value.join(", ")
-                                : String(value)}
-                            </span>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-              )}
-              {form?.settings?.redirectUrl ? (
-                <p className="text-sm text-slate-500">Redirecting...</p>
-              ) : (
-                <Button onClick={() => window.location.reload()}>
-                  Submit Another Response
-                </Button>
-              )}
+      <TaskSetuPublicShell maxWidthClass="max-w-xl">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 overflow-hidden">
+          <div
+            className="px-6 py-5 text-white text-center"
+            style={{ background: TASKSETU_HEADER_GRADIENT }}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wider text-blue-200">
+              {form?.title || "TaskSetu Form"}
+            </p>
+          </div>
+          <div className="p-8 sm:p-10 text-center">
+            <div className="w-16 h-16 bg-emerald-50 border border-emerald-200 text-emerald-600 rounded-sm flex items-center justify-center mx-auto mb-4">
+              <CheckCircle2 className="h-9 w-9" />
             </div>
-          </CardContent>
-        </Card>
-      </div>
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">
+              {form?.settings?.submitMessage ||
+                "Thank you for your submission!"}
+            </h2>
+            <p className="text-sm text-slate-600 mb-6">
+              Your response has been recorded successfully.
+            </p>
+
+            {form?.settings?.showResponseSummary && (
+              <div className="bg-slate-50 border border-slate-200 rounded-sm p-4 mb-6 text-left">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">
+                  Your Responses
+                </h3>
+                <div className="space-y-2.5 text-sm">
+                  {form.fields
+                    ?.filter((f) => !["title", "label"].includes(f.type))
+                    .map((field) => {
+                      const value = formData[field.field_code || field.id];
+                      if (!value) return null;
+                      return (
+                        <div
+                          key={field.field_code || field.id}
+                          className="pb-2 border-b border-slate-200/70 last:border-0 last:pb-0"
+                        >
+                          <span className="font-medium text-slate-700">
+                            {field.label}:
+                          </span>{" "}
+                          <span className="text-slate-600">
+                            {Array.isArray(value)
+                              ? value.join(", ")
+                              : String(value)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {form?.settings?.redirectUrl ? (
+              <p className="text-sm text-slate-500">Redirecting...</p>
+            ) : (
+              <Button
+                onClick={() => window.location.reload()}
+                className="bg-blue-600 hover:bg-blue-700 text-white rounded-sm px-6 shadow-sm shadow-blue-600/20"
+              >
+                Submit Another Response
+              </Button>
+            )}
+          </div>
+        </div>
+      </TaskSetuPublicShell>
     );
   }
 
   // Form render
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4">
-      <Card className="w-full max-w-4xl mx-auto">
-        <CardHeader className="border-b">
-          <CardTitle className="text-3xl font-bold text-slate-900">
-            {form?.title || "Untitled Form"}
-          </CardTitle>
-          {form?.description && (
-            <p className="text-slate-600 mt-2">{form.description}</p>
+    <TaskSetuPublicShell maxWidthClass="max-w-3xl">
+      <form onSubmit={handleSubmit}>
+        <TaskSetuFormCard
+          title={form?.title || "Untitled Form"}
+          description={form?.description}
+          badgeText="TaskSetu Form"
+          fieldCount={inputFieldCount}
+          requiredCount={requiredFieldCount}
+          footer={
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <p className="text-xs text-slate-500">
+                <span className="text-rose-500 font-semibold">*</span> Indicates
+                required fields
+              </p>
+              <Button
+                type="submit"
+                disabled={submitting}
+                className="bg-blue-600 hover:bg-blue-700 text-white rounded-sm px-7 h-10 shadow-sm shadow-blue-600/20"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Submitting...
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-4 w-4 mr-1.5" />
+                    Submit
+                  </>
+                )}
+              </Button>
+            </div>
+          }
+        >
+          {/* Error Alert */}
+          {errorMessage && (
+            <Alert variant="destructive" className="mb-5 rounded-sm">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle>Error</AlertTitle>
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
           )}
-        </CardHeader>
 
-        <CardContent className="p-4">
-          <form onSubmit={handleSubmit}>
-            {/* Error Alert */}
-            {errorMessage && (
-              <Alert variant="destructive" className="mb-3">
-                <AlertCircle className="h-4 w-4" />
-                <AlertTitle>Error</AlertTitle>
-                <AlertDescription>{errorMessage}</AlertDescription>
-              </Alert>
-            )}
-
-            {/* Form Fields */}
-            <div
-              className="grid gap-3 mb-3"
-              style={{
-                gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
-              }}
-            >
-              {form?.fields?.map((field) => (
+          {/* Form Fields */}
+          {fields.length > 0 ? (
+            <div className={getResponsiveGridClass(gridColumns)}>
+              {fields.map((field, index) => (
                 <FieldRenderer
-                  key={field.field_id || field.field_code || field.id}
+                  key={field.field_id || field.field_code || field.id || index}
                   field={field}
                   value={formData[field.field_code || field.id]}
                   onChange={handleFieldChange}
@@ -690,42 +753,15 @@ export default function PublicForm() {
                 />
               ))}
             </div>
-
-            {/* CAPTCHA Placeholder (if required) */}
-            {form?.settings?.require_captcha && (
-              <div className="mb-3 p-4 border border-slate-200 rounded-sm bg-slate-50">
-                <p className="text-sm text-slate-600 text-center">
-                  🤖 CAPTCHA verification (to be implemented)
-                </p>
-              </div>
-            )}
-
-            {/* Submit Button */}
-            <div className="flex items-center justify-between pt-6 border-t">
-              <p className="text-sm text-slate-500">* Required fields</p>
-              <Button
-                type="submit"
-                disabled={submitting}
-                className="bg-green-600 hover:bg-green-700 text-white px-8"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Submitting...
-                  </>
-                ) : (
-                  "Submit"
-                )}
-              </Button>
+          ) : (
+            <div className="py-10 text-center border border-dashed border-slate-200 rounded-sm bg-slate-50/70">
+              <p className="text-sm text-slate-500">
+                No fields configured for this form.
+              </p>
             </div>
-          </form>
-        </CardContent>
-      </Card>
-
-      {/* Footer */}
-      <div className="text-center mt-6 text-sm text-slate-500">
-        Powered by TaskSetu Form Builder
-      </div>
-    </div>
+          )}
+        </TaskSetuFormCard>
+      </form>
+    </TaskSetuPublicShell>
   );
 }

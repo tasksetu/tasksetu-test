@@ -11,6 +11,7 @@ import {
   CheckCircle,
 } from "lucide-react";
 import FormSubmissionModal from "../../components/forms/FormSubmissionModal";
+import { hasPopulatedEmailConfig } from "../../utils/taskHelpers";
 
 /**
  * AttachedFormsTab - Tab to display all user's form submissions for a task
@@ -108,7 +109,11 @@ export default function AttachedFormsTab({ task, taskId, onRefresh }) {
             taskId: taskId,
             taskTitle: task.title,
             isSubtask: isTaskASubtask,
-            subtaskType: isTaskASubtask ? (task.subtaskType || task.taskType || (task.emailConfig ? "email" : "regular")) : undefined,
+            subtaskType: isTaskASubtask
+              ? task.subtaskType ||
+                task.taskType ||
+                (hasPopulatedEmailConfig(task.emailConfig) ? "email" : "regular")
+              : undefined,
             formVersionId: resolvedVersionId,
             formTitle: formVersion.snapshot_data?.title || formVersion.title || "Untitled Form",
             formDescription: formVersion.snapshot_data?.description || formVersion.description || "",
@@ -135,7 +140,9 @@ export default function AttachedFormsTab({ task, taskId, onRefresh }) {
             const stType =
               subtask.subtaskType ||
               subtask.taskType ||
-              (subtask.emailConfig ? "email" : "regular");
+              (hasPopulatedEmailConfig(subtask.emailConfig)
+                ? "email"
+                : "regular");
 
             let versionResponse = await fetch(
               `/api/forms/versions/${formVersionId}`,

@@ -339,19 +339,25 @@ export const authController = {
         });
       }
 
-      // Password provided - complete the verification
+      // Password provided - complete the verification atomically (first-time activation only)
       const hashedPassword = await storage.hashPassword(password);
-      await storage.updateUser(user._id, {
-        passwordHash: hashedPassword,
-        status: "active",
-        emailVerified: true,
-        emailVerificationToken: null,
-        emailVerificationExpires: null,
-      });
+      const activatedUser = await storage.activateVerifiedUser(
+        user._id,
+        token,
+        hashedPassword,
+      );
+      if (!activatedUser) {
+        return res.status(400).json({
+          message: "Invalid or expired verification token",
+          valid: false,
+          firstTimeActivation: false,
+        });
+      }
 
       res.json({
         message: "Email verified and password set successfully",
         success: true,
+        firstTimeActivation: true,
       });
     } catch (error) {
       console.error("verifyToken error:", error);
@@ -678,15 +684,20 @@ export const authController = {
         emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 hours
       });
 
-      await emailService.sendVerificationEmail(
+      const emailResult = await emailService.sendVerificationEmail(
         email,
         verificationToken,
         firstName,
         null
       );
+      const verificationEmailSent = Boolean(
+        emailResult && emailResult.success === true
+      );
 
       res.status(201).json({
         message: "Registration successful. Please check your email for verification.",
+        isNewRegistration: true,
+        verificationEmailSent,
         user: {
           id: user._id,
           email: user.email,
@@ -816,11 +827,14 @@ export const authController = {
         emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 hours
       });
 
-      await emailService.sendVerificationEmail(
+      const emailResult = await emailService.sendVerificationEmail(
         email,
         verificationToken,
         firstName,
         organizationName
+      );
+      const verificationEmailSent = Boolean(
+        emailResult && emailResult.success === true
       );
 
       // 🔔 Notify super admins about new organization registration
@@ -837,6 +851,8 @@ export const authController = {
 
       res.status(201).json({
         message: "Organization registration successful. Please check your email for verification.",
+        isNewRegistration: true,
+        verificationEmailSent,
         user: {
           id: user._id,
           email: user.email,

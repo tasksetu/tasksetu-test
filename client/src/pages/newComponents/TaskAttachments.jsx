@@ -311,14 +311,11 @@ export default function TaskAttachments({ taskId, task, onAttachmentsChange }) {
             return result.data.addedAttachments[0]; // Return first added attachment
           }
         } else {
-          const errorText = await response.text();
-          console.error(
-            "❌ Upload failed with status:",
-            response.status,
-            errorText,
-          );
+          const errorJson = await response.json().catch(() => null);
+          const msg = errorJson?.message || "Upload failed";
+          console.error("❌ Upload failed with status:", response.status, msg);
+          throw new Error(msg);
         }
-        throw new Error("Upload failed");
       } catch (error) {
         console.error("❌ Error uploading attachment:", error);
         throw error;

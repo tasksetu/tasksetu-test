@@ -12,6 +12,14 @@ import { FeatureUsageTracking } from '../modals/featureUsageTrackingModal.js';
 import * as licenseService from '../services/licenseService.js';
 import fs from 'fs';
 import * as r2Storage from '../services/r2Storage.js';
+import { FileSourceType } from '../modals/storedFileModal.js';
+import {
+  uploadSingleManagedFile,
+  handleStorageUploadError,
+  linkStoredFilesToEntity,
+} from '../services/storageUploadPipeline.js';
+import { getStorageSettings } from '../services/storageQuotaService.js';
+import { validateFileFormat } from '../services/storageSecurityService.js';
 import path from 'path';
 import { generateCaptcha, verifyCaptcha, isCaptchaTokenValid, consumeCaptchaToken } from '../utils/captchaGenerator.js';
 import { TimezoneHelper } from '../utils/timezoneHelper.js';
@@ -21,7 +29,7 @@ import { TimezoneHelper } from '../utils/timezoneHelper.js';
  * Converts { name, type, size, data: "data:mime;base64,..." } to a disk file.
  * Returns the URL path (e.g., "/uploads/form-submissions/filename.ext") or null.
  */
-const saveBase64FileToDisk = async (fileObj) => {
+const saveBase64FileToDisk = async (fileObj, context = {}) => {
   try {
     if (!fileObj || typeof fileObj !== 'object' || !fileObj.data) return null;
     const dataStr = fileObj.data;
@@ -35,8 +43,49 @@ const saveBase64FileToDisk = async (fileObj) => {
     const base64Data = matches[2];
     const buffer = Buffer.from(base64Data, 'base64');
 
-    // Generate unique filename preserving original extension
     const originalName = fileObj.name || fileObj.filename || 'file';
+
+    // Authenticated user submission -> route through full storage quota & R2 pipeline
+    if (context.userId) {
+      const { storedFile } = await uploadSingleManagedFile({
+        userId: context.userId,
+        organizationId: context.organizationId || null,
+        buffer,
+        originalName,
+        mimeType,
+        sizeBytes: buffer.length,
+        sourceType: FileSourceType.FORM_SUBMISSION,
+        taskId: context.taskId || null,
+        scope: 'form-submissions',
+        originalLocation: `form:${context.formId || 'submission'}`,
+        req: context.req || null,
+      });
+      return {
+        filePath: storedFile.storageKey,
+        storedFileId: storedFile._id,
+        sizeBytes: storedFile.sizeBytes,
+        filename: storedFile.storedFilename,
+      };
+    }
+
+    // Anonymous/public submission -> still enforce global max file size & format validation
+    const settings = await getStorageSettings();
+    const maxBytes = settings?.defaultMaxFileSizeBytes || 25 * 1024 * 1024;
+    if (buffer.length > maxBytes) {
+      const err = new Error(`Maximum file size allowed is ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+      err.statusCode = 413;
+      err.code = 'FILE_TOO_LARGE';
+      throw err;
+    }
+    const fmt = validateFileFormat({ originalname: originalName, mimetype: mimeType }, settings);
+    if (!fmt.valid) {
+      const err = new Error(fmt.message);
+      err.statusCode = 400;
+      err.code = fmt.code || 'UNSUPPORTED_FORMAT';
+      throw err;
+    }
+
+    // Generate unique filename preserving original extension
     const ext = path.extname(originalName) || mimeExtension(mimeType);
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const storedFilename = `form-${uniqueSuffix}${ext}`;
@@ -66,6 +115,7 @@ const saveBase64FileToDisk = async (fileObj) => {
     // Return the URL path (served by express.static)
     return `/uploads/form-submissions/${storedFilename}`;
   } catch (err) {
+    if (err?.code) throw err;
     console.error('Error saving base64 file:', err.message);
     return null;
   }
@@ -98,7 +148,7 @@ const mimeExtension = (mime) => {
  * - Replaces base64 in submission_data with URL path
  * - Returns attachments array
  */
-const processFileUploadsForSubmission = async (formData, formFields) => {
+const processFileUploadsForSubmission = async (formData, formFields, context = {}) => {
   const attachments = [];
   const fileUploadFields = formFields.filter(f => f.type === 'file_upload');
 
@@ -134,20 +184,27 @@ const processFileUploadsForSubmission = async (formData, formFields) => {
       // Case 2: Object with base64 data
       if (typeof file === 'object' && file !== null) {
         let filePath = file.file_path || file.url || file.path || null;
+        let storedFileId = null;
+        let savedSize = file.file_size || file.size || 0;
 
         // If has base64 data, save
         if (file.data && typeof file.data === 'string' && file.data.startsWith('data:')) {
-          const savedPath = await saveBase64FileToDisk(file);
-          if (savedPath) {
-            filePath = savedPath;
+          const savedResult = await saveBase64FileToDisk(file, context);
+          if (savedResult && typeof savedResult === 'object') {
+            filePath = savedResult.filePath;
+            storedFileId = savedResult.storedFileId;
+            savedSize = savedResult.sizeBytes || savedSize;
+          } else if (savedResult) {
+            filePath = savedResult;
           }
         }
 
         return {
           field_id: attachmentFieldId,
+          file_id: storedFileId || undefined,
           filename: file.filename || file.name || 'file',
           file_path: filePath,
-          file_size: file.file_size || file.size || 0,
+          file_size: savedSize,
           mime_type: file.mime_type || file.type || 'application/octet-stream',
           uploaded_at: new Date(),
         };
@@ -1829,14 +1886,14 @@ export const getFormVersions = async (req, res) => {
     let versions = await FormVersion.find({ form_id: form_id })
       .sort({ version_number: -1 })
       .populate("published_by", "firstName lastName email")
-      .select("-snapshot_data"); // Exclude large snapshot data from list
+      .select("-snapshot_data.fields"); // Exclude large fields array while preserving visibility/scope
 
     // If no versions found with form_id, try with form_template_id
     if (versions.length === 0) {
       versions = await FormVersion.find({ form_template_id: form._id })
         .sort({ version_number: -1 })
         .populate("published_by", "firstName lastName email")
-        .select("-snapshot_data");
+        .select("-snapshot_data.fields");
     }
 
 
@@ -2200,9 +2257,21 @@ export const submitFormResponse = async (req, res) => {
       }
     }
 
-    // ✅ Process file uploads: save base64 to disk, replace with URL paths
+    // ✅ Process file uploads: save base64 through storage pipeline, replace with URL paths
     const formFields = formForValidation.fields;
-    const fileAttachments = await processFileUploadsForSubmission(submission_data, formFields);
+    let fileAttachments = [];
+    try {
+      fileAttachments = await processFileUploadsForSubmission(submission_data, formFields, {
+        userId: submittedBy || null,
+        organizationId: req.user?.organizationId || null,
+        formId: form_id,
+        taskId: source_task_id || source_subtask_id || null,
+        req,
+      });
+    } catch (uploadErr) {
+      if (handleStorageUploadError(res, uploadErr)) return;
+      throw uploadErr;
+    }
 
     // ✅ Create submission (base64 data already replaced with URL paths in submission_data)
     const submission = new FormSubmission({
@@ -2437,7 +2506,17 @@ export const submitPublicForm = async (req, res) => {
 
     // ✅ Process file uploads: save base64 to disk, replace with URL paths
     const formFields = formForValidation.fields;
-    const fileAttachments = await processFileUploadsForSubmission(responses, formFields);
+    let fileAttachments = [];
+    try {
+      fileAttachments = await processFileUploadsForSubmission(responses, formFields, {
+        userId: null,
+        formId: formId,
+        req,
+      });
+    } catch (uploadErr) {
+      if (handleStorageUploadError(res, uploadErr)) return;
+      throw uploadErr;
+    }
 
     const submission = new FormSubmission({
       form_id: formId,
@@ -3534,8 +3613,20 @@ export const createFormSubmission = async (req, res) => {
       req.ip ||
       'unknown';
 
-    // ✅ Process file uploads: save base64 to disk, replace with URL paths
-    const fileAttachments = await processFileUploadsForSubmission(normalizedFormData, formFields);
+    // ✅ Process file uploads: save base64 through storage pipeline, replace with URL paths
+    let fileAttachments = [];
+    try {
+      fileAttachments = await processFileUploadsForSubmission(normalizedFormData, formFields, {
+        userId: req.user.id,
+        organizationId: req.user.organizationId || null,
+        formId: formVersion.form_id,
+        taskId: task_id || subtask_id || null,
+        req,
+      });
+    } catch (uploadErr) {
+      if (handleStorageUploadError(res, uploadErr)) return;
+      throw uploadErr;
+    }
 
     // Create submission (store with field_id keys internally, base64 replaced with URL paths)
     const submission = new FormSubmission({

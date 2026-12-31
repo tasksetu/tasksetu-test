@@ -6,41 +6,22 @@ import { storage } from '../mongodb-storage.js';
 import * as r2Storage from '../services/r2Storage.js';
 import Task from '../modals/taskModal.js';
 import { User } from '../modals/userModal.js';
+import { StoredFile, FileSourceType } from '../modals/storedFileModal.js';
+import {
+  uploadSingleManagedFile,
+  handleStorageUploadError,
+  verifyStoredFileAccess,
+  getAuthorizedFileAccessUrl,
+} from '../services/storageUploadPipeline.js';
+import { softDeleteStoredFile } from '../services/storageRecycleBinService.js';
 
-// Configure multer for file uploads
-const multerStorage = r2Storage.isR2Enabled()
-  ? multer.memoryStorage()
-  : multer.diskStorage({
-      destination: (req, file, cb) => {
-        const uploadDir = path.resolve(process.cwd(), 'uploads');
-        if (!fs.existsSync(uploadDir)) {
-          fs.mkdirSync(uploadDir, { recursive: true });
-        }
-        cb(null, uploadDir);
-      },
-      filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        cb(null, uniqueSuffix + path.extname(file.originalname));
-      }
-    });
-
-const fileFilter = (req, file, cb) => {
-  const allowedTypes = ['.jpg', '.jpeg', '.png', '.pdf', '.docx', '.xlsx', '.pptx', '.zip'];
-  const fileExt = path.extname(file.originalname).toLowerCase();
-  
-  if (allowedTypes.includes(fileExt)) {
-    cb(null, true);
-  } else {
-    cb(new Error('Invalid file type. Allowed: JPG, PNG, PDF, DOCX, XLSX, PPTX, ZIP'), false);
-  }
-};
-
+// Configure multer in memory; storageUploadPipeline handles dynamic max file size,
+// format validation, atomic reservation, and R2 upload.
 const upload = multer({
-  storage: multerStorage,
+  storage: multer.memoryStorage(),
   limits: {
-    fileSize: 2 * 1024 * 1024 // 2MB limit
+    fileSize: 100 * 1024 * 1024, // Safety ceiling; configurable limit enforced in pipeline
   },
-  fileFilter: fileFilter
 });
 
 // Helper: resolve file path across environments (handles absolute path mismatch)
@@ -280,11 +261,14 @@ const uploadFile = async (req, res) => {
     const hasPermission = await checkFilePermission(userId, userRole, taskId, 'upload');
     console.log('📤 FILE UPLOAD PERMISSION:', hasPermission);
     
-    if (!hasPermission) {/* Lines 147-151 omitted */}
+    if (!hasPermission) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
 
     if (!req.file) {
       console.log('❌ NO FILE IN REQUEST');
-      /* Lines 154-158 omitted */}
+      return res.status(400).json({ success: false, message: 'No file uploaded' });
+    }
 
     // Check if task exists
     const task = await Task.findById(taskId);
@@ -294,36 +278,41 @@ const uploadFile = async (req, res) => {
       currentAttachments: task?.attachments?.length || 0
     });
     
-    if (!task) {/* Lines 163-167 omitted */}
-
-    let filename = req.file.filename;
-    let filePath = req.file.path;
-    let fileUrl = `/uploads/${filename}`;
-
-    if (r2Storage.isR2Enabled()) {
-      try {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        filename = `${uniqueSuffix}${path.extname(req.file.originalname)}`;
-        const key = `task-attachments/${filename}`;
-        const buffer = req.file.buffer;
-        await r2Storage.uploadToR2(buffer, key, req.file.mimetype);
-        
-        filePath = key;
-        fileUrl = r2Storage.getPublicUrl(key) || `/uploads/${key}`;
-      } catch (r2Error) {
-        console.error('[fileController] Failed to upload task attachment to R2:', r2Error.message);
-        return res.status(500).json({ message: "Failed to upload file to R2" });
-      }
+    if (!task) {
+      return res.status(404).json({ success: false, message: 'Task not found' });
     }
+
+    const buffer =
+      req.file.buffer ||
+      (req.file.path && fs.existsSync(req.file.path) ? fs.readFileSync(req.file.path) : null);
+
+    const { storedFile } = await uploadSingleManagedFile({
+      userId,
+      organizationId: req.user.organizationId || task.organization || null,
+      buffer,
+      originalName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      sizeBytes: req.file.size,
+      sourceType: FileSourceType.TASK_ATTACHMENT,
+      taskId,
+      scope: 'tasks',
+      originalLocation: `task:${task.title || taskId}`,
+      req,
+    });
+
+    const filename = storedFile.storedFilename;
+    const filePath = storedFile.storageKey;
+    const fileUrl = `/api/storage/files/${storedFile._id}/download`;
 
     const fileData = {
       _id: new ObjectId(),
-      originalName: req.file.originalname,
+      originalName: storedFile.originalName,
       filename: filename,
       path: filePath,
-      size: req.file.size,
-      mimetype: req.file.mimetype,
+      size: storedFile.sizeBytes,
+      mimetype: storedFile.mimeType,
       url: fileUrl,
+      storedFileId: storedFile._id,
       uploadedBy: new ObjectId(userId),
       uploadedAt: new Date(),
       version: 1,
@@ -443,8 +432,12 @@ const uploadFile = async (req, res) => {
     console.error('Error uploading file:', error);
     
     // Clean up uploaded file if there was an error
-    if (req.file && fs.existsSync(req.file.path)) {
+    if (req.file && req.file.path && fs.existsSync(req.file.path)) {
       fs.unlinkSync(req.file.path);
+    }
+
+    if (handleStorageUploadError(res, error)) {
+      return;
     }
 
     res.status(500).json({
@@ -515,6 +508,26 @@ const deleteFile = async (req, res) => {
       taskId,
       { $push: { deletedAttachments: deletedFile } }
     );
+
+    // Move matching StoredFile to Recycle Bin (retains quota until permanent deletion)
+    try {
+      const storedFile = await StoredFile.findOne({
+        $or: [
+          ...(file.storedFileId ? [{ _id: file.storedFileId }] : []),
+          ...(file.path ? [{ storageKey: file.path }] : []),
+        ],
+        status: 'ACTIVE',
+      });
+      if (storedFile) {
+        await softDeleteStoredFile({
+          storedFile,
+          actorUserId: userId,
+          reason: 'Task file deleted',
+        });
+      }
+    } catch (rbErr) {
+      console.warn('Could not sync deleted file to Recycle Bin:', rbErr.message);
+    }
 
     // Add activity log
     try {

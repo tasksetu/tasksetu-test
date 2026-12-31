@@ -18,6 +18,14 @@ import {
   AlertTriangle,
   Heart,
   Headphones,
+  MessageSquare,
+  Ticket,
+  HardDrive,
+  Sliders,
+  ShieldAlert,
+  History,
+  RefreshCw,
+  Cloud,
 } from "lucide-react";
 
 export default function SuperAdminSidebar({ isCollapsed, setIsCollapsed }) {
@@ -81,7 +89,49 @@ export default function SuperAdminSidebar({ isCollapsed, setIsCollapsed }) {
           href: "/super-admin/license-management",
           icon: Key,
         },
+        {
+          label: "Coupons",
+          href: "/super-admin/coupons",
+          icon: Ticket,
+        },
         // { label: "Feature Mapping", href: "/super-admin/feature-flags", icon: Zap },
+      ],
+    },
+    {
+      id: "storage",
+      title: "Storage Management",
+      icon: HardDrive,
+      items: [
+        {
+          label: "Platform Storage",
+          href: "/super-admin/storage",
+          icon: HardDrive,
+        },
+        {
+          label: "Plans & Limits",
+          href: "/super-admin/storage/plans",
+          icon: Sliders,
+        },
+        {
+          label: "Security Monitoring",
+          href: "/super-admin/storage/security",
+          icon: ShieldAlert,
+        },
+        {
+          label: "Transaction History",
+          href: "/super-admin/storage/transactions",
+          icon: History,
+        },
+        {
+          label: "Reconciliation",
+          href: "/super-admin/storage/reconciliation",
+          icon: RefreshCw,
+        },
+        {
+          label: "R2 Consumption",
+          href: "/super-admin/storage/consumption",
+          icon: Cloud,
+        },
       ],
     },
     // {
@@ -116,6 +166,18 @@ export default function SuperAdminSidebar({ isCollapsed, setIsCollapsed }) {
           label: "Support Tickets",
           href: "/super-admin/support-tickets",
           icon: Headphones,
+        },
+      ],
+    },
+    {
+      id: "contact-queries",
+      title: "Contact Queries",
+      icon: MessageSquare,
+      items: [
+        {
+          label: "All Contact Queries",
+          href: "/super-admin/contact-queries",
+          icon: MessageSquare,
         },
       ],
     },
@@ -159,17 +221,17 @@ export default function SuperAdminSidebar({ isCollapsed, setIsCollapsed }) {
       }`}
     >
       {/* Header */}
-      <div className="p-3 border-b border-gray-600/30">
-        <div className="flex items-center justify-between">
+      <div className="h-16 px-3 border-b border-gray-600/30 flex items-center flex-shrink-0">
+        <div className={`flex items-center w-full ${isCollapsed ? "justify-center" : "justify-between"}`}>
           {!isCollapsed && (
-            <div>
-              <h1 className="text-lg font-bold text-white">Super Admin</h1>
-              <p className="text-xs text-gray-300">Platform Control</p>
+            <div className="leading-tight">
+              <h1 className="text-base font-bold text-white leading-tight">Super Admin</h1>
+              <p className="text-xs text-gray-300 leading-tight mt-0.5">Platform Control</p>
             </div>
           )}
           <button
             onClick={() => setIsCollapsed(!isCollapsed)}
-            className="p-1.5 rounded-sm hover:bg-sidebarHover transition-colors"
+            className="h-8 w-8 flex items-center justify-center rounded-sm hover:bg-sidebarHover transition-colors"
           >
             {isCollapsed ? (
               <ChevronRight className="h-4 w-4" />

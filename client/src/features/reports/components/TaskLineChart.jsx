@@ -78,12 +78,38 @@ const TaskLineChart = ({
   title,
   height = 300,
   loading = false,
+  allowDecimals = true,
 }) => {
   const defaultLines = [
     { key: "completed", color: "#10b981", name: "Completed" },
   ];
 
   const linesToRender = lines.length > 0 ? lines : defaultLines;
+
+  const integerAxisProps = (() => {
+    if (allowDecimals) return {};
+    const maxVal = data.reduce((acc, row) => {
+      const rowMax = linesToRender.reduce((m, l) => Math.max(m, Number(row?.[l.key]) || 0), 0);
+      return Math.max(acc, rowMax);
+    }, 0);
+    const upper = Math.max(4, Math.ceil(maxVal));
+    if (upper <= 5) {
+      return {
+        domain: [0, upper],
+        ticks: Array.from({ length: upper + 1 }, (_, i) => i),
+        interval: 0,
+      };
+    }
+    const step = Math.ceil(upper / 5);
+    const ticks = [];
+    for (let v = 0; v < upper; v += step) ticks.push(v);
+    ticks.push(ticks[ticks.length - 1] + step);
+    return {
+      domain: [0, ticks[ticks.length - 1]],
+      ticks,
+      interval: 0,
+    };
+  })();
 
   // Calculate date range from data
   let dateRange = 0;
@@ -144,7 +170,7 @@ const TaskLineChart = ({
               formatXAxisByRange(value, data.length, dateRange)
             }
           />
-          <YAxis tick={{ fontSize: 12 }} stroke="#9ca3af" />
+          <YAxis tick={{ fontSize: 12 }} stroke="#9ca3af" allowDecimals={allowDecimals} {...integerAxisProps} />
           <Tooltip
             contentStyle={{
               backgroundColor: "#fff",

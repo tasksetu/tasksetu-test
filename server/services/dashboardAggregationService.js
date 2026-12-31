@@ -98,38 +98,91 @@ export async function getAggregatedDashboardData(user, query = {}) {
 
   const getOrgFilter = (orgId) => {
     if (!orgId) return null;
-    const orgStr = String(orgId);
+    const orgStr = String(orgId?._id || orgId);
     const orgObj = mongoose.Types.ObjectId.isValid(orgStr)
       ? new mongoose.Types.ObjectId(orgStr)
       : null;
     return orgObj ? { $in: [orgObj, orgStr] } : orgStr;
   };
 
+  const applyNullableOrgFilter = (orgId) => {
+    const orgFilter = getOrgFilter(orgId);
+    if (!orgFilter) return;
+    baseScope.$and.push({
+      $or: [
+        { organization: orgFilter },
+        { organization: null },
+        { organization: { $exists: false } },
+      ],
+    });
+  };
+
+  const toIdVariants = (ids) => {
+    const out = [];
+    const seen = new Set();
+    for (const raw of ids) {
+      if (!raw) continue;
+      const str = String(raw?._id || raw);
+      if (!seen.has(str)) {
+        seen.add(str);
+        out.push(str);
+      }
+      if (mongoose.Types.ObjectId.isValid(str)) {
+        const objKey = `obj:${str}`;
+        if (!seen.has(objKey)) {
+          seen.add(objKey);
+          out.push(new mongoose.Types.ObjectId(str));
+        }
+      }
+    }
+    return out;
+  };
+
+  // Aggregation stages that filter out orphaned subtasks whose parent task was deleted or no longer exists
+  const excludeOrphanedSubtasksStages = () => [
+    {
+      $lookup: {
+        from: "tasks",
+        localField: "parentTaskId",
+        foreignField: "_id",
+        as: "parentDoc",
+      },
+    },
+    {
+      $match: {
+        $or: [
+          { parentTaskId: null },
+          { parentTaskId: { $exists: false } },
+          {
+            parentDoc: {
+              $elemMatch: {
+                isDeleted: { $ne: true },
+                is_deleted: { $ne: true },
+              },
+            },
+          },
+        ],
+      },
+    },
+  ];
+
   if (effectiveRole === "org_admin" || effectiveRole === "super_admin") {
     if (userOrgId) {
       baseScope.organization = getOrgFilter(userOrgId);
     }
   } else if (effectiveRole === "manager") {
-    if (userOrgId) {
-      baseScope.organization = getOrgFilter(userOrgId);
-    }
+    // Manager sees their own tasks/subtasks AND their reportees' (subordinates') tasks/subtasks directly,
+    // without pulling in parent tasks owned by other users outside their team.
+    delete baseScope.isSubtask;
+    applyNullableOrgFilter(userOrgId);
     const subordinateIds = await getManagerSubordinateIds(userId, userOrgId);
     teamMemberIds = [String(userId), ...(subordinateIds || []).map(String)];
-    const memberObjIds = teamMemberIds
-      .filter((id) => mongoose.Types.ObjectId.isValid(id))
-      .map((id) => new mongoose.Types.ObjectId(id));
-    const allMemberIds = Array.from(new Set([...memberObjIds, ...teamMemberIds]));
+    const allMemberIds = toIdVariants(teamMemberIds);
 
-    const userObjId = mongoose.Types.ObjectId.isValid(String(userId))
-      ? new mongoose.Types.ObjectId(String(userId))
-      : null;
-    const allApproverIds = userObjId ? [userObjId, String(userId), ...allMemberIds] : allMemberIds;
-
-    // Manager sees tasks assigned to themselves or their team members (subordinates),
-    // tasks where manager or team members are approvers, and unassigned tasks created by their team.
     baseScope.$or = [
       { assignedTo: { $in: allMemberIds } },
-      { approvers: { $in: allApproverIds } },
+      { approvers: { $in: allMemberIds } },
+      { collaborators: { $in: allMemberIds } },
       {
         $and: [
           { createdBy: { $in: allMemberIds } },
@@ -142,35 +195,31 @@ export async function getAggregatedDashboardData(user, query = {}) {
         ],
       },
     ];
-  } else if (effectiveRole === "employee") {
-    if (userOrgId) {
-      baseScope.organization = getOrgFilter(userOrgId);
-    }
-    const userObjId = mongoose.Types.ObjectId.isValid(String(userId))
-      ? new mongoose.Types.ObjectId(String(userId))
-      : null;
-    const allUserIds = userObjId ? [userObjId, String(userId)] : [String(userId)];
-    baseScope.$or = [
-      { assignedTo: { $in: allUserIds } },
-      { createdBy: { $in: allUserIds } },
-      { approvers: { $in: allUserIds } },
-    ];
   } else {
-    // Individual role
-    const userObjId = mongoose.Types.ObjectId.isValid(String(userId))
-      ? new mongoose.Types.ObjectId(String(userId))
-      : null;
-    const allUserIds = userObjId ? [userObjId, String(userId)] : [String(userId)];
+    // Employee & Individual roles:
+    // Show each user's own tasks AND own assigned/involved subtasks directly,
+    // without pulling in parent tasks owned by other users or recurring contributor tasks assigned to others.
+    delete baseScope.isSubtask;
+    if (effectiveRole === "employee") {
+      applyNullableOrgFilter(userOrgId);
+    }
+    const allUserIds = toIdVariants([userId]);
     baseScope.$or = [
       { assignedTo: { $in: allUserIds } },
       { createdBy: { $in: allUserIds } },
       { approvers: { $in: allUserIds } },
+      { collaborators: { $in: allUserIds } },
     ];
   }
 
   // 4. Primary MongoDB aggregation ($facet) for counts, KPIs, task list & calendar
+  const preFacetStages = [{ $match: baseScope }];
+  if (effectiveRole !== "org_admin" && effectiveRole !== "super_admin") {
+    preFacetStages.push(...excludeOrphanedSubtasksStages());
+  }
+
   const facetResult = await Task.aggregate([
-    { $match: baseScope },
+    ...preFacetStages,
     {
       $facet: {
         // Status counts for Donut chart
@@ -425,6 +474,8 @@ export async function getAggregatedDashboardData(user, query = {}) {
               approvers: 1,
               createdBy: 1,
               isRisk: 1,
+              isSubtask: 1,
+              parentTaskId: 1,
               tags: 1,
               subtasks: 1,
               assigneeId: "$assigneeDoc._id",
@@ -677,19 +728,45 @@ export async function getAggregatedDashboardData(user, query = {}) {
       memberQuery._id = { $in: teamMemberIds };
     }
 
+    const memberMatch = {
+      isDeleted: { $ne: true },
+      is_deleted: { $ne: true },
+      $or: [
+        { isParentRecurring: { $ne: true } },
+        { isParentRecurring: { $exists: false } },
+      ],
+    };
+    if (effectiveRole === "manager") {
+      const allMemberIds = toIdVariants(teamMemberIds);
+      memberMatch.assignedTo = { $in: allMemberIds };
+      const orgFilter = getOrgFilter(userOrgId);
+      if (orgFilter) {
+        memberMatch.$and = [
+          {
+            $or: [
+              { organization: orgFilter },
+              { organization: null },
+              { organization: { $exists: false } },
+            ],
+          },
+        ];
+      }
+    } else {
+      memberMatch.organization = getOrgFilter(userOrgId);
+      memberMatch.isSubtask = { $ne: true };
+    }
+
+    const memberAggStages = [{ $match: memberMatch }];
+    if (effectiveRole === "manager") {
+      memberAggStages.push(...excludeOrphanedSubtasksStages());
+    }
+
     const [allEmployees, memberAgg] = await Promise.all([
       User.find(memberQuery)
         .select("_id firstName lastName email role roles subordinates managerId department designation lastLoginAt isActive avatar profileImage")
         .lean(),
       Task.aggregate([
-        {
-          $match: {
-            organization: new mongoose.Types.ObjectId(String(userOrgId)),
-            isDeleted: { $ne: true },
-            is_deleted: { $ne: true },
-            isSubtask: { $ne: true },
-          },
-        },
+        ...memberAggStages,
         {
           $group: {
             _id: {
@@ -825,17 +902,45 @@ export async function getAggregatedDashboardData(user, query = {}) {
       ? { organization: userOrgId }
       : { creator: userId };
 
+    const countQuickTasks = async () => {
+      // QuickTask documents only store `user` (no `organization` field), so resolve scoped user IDs
+      if (effectiveRole === "org_admin" || effectiveRole === "super_admin") {
+        if (!userOrgId) {
+          return QuickTask.countDocuments({ isDeleted: { $ne: true } });
+        }
+        const orgUserIds = await User.find({
+          organization_id: getOrgFilter(userOrgId),
+        }).distinct("_id");
+        if (orgUserIds.length === 0) return 0;
+        return QuickTask.countDocuments({
+          user: { $in: toIdVariants(orgUserIds) },
+          isDeleted: { $ne: true },
+        });
+      }
+
+      if (effectiveRole === "manager") {
+        const managerScopeIds = toIdVariants(
+          teamMemberIds.length > 0 ? teamMemberIds : [userId]
+        );
+        return QuickTask.countDocuments({
+          user: { $in: managerScopeIds },
+          isDeleted: { $ne: true },
+        });
+      }
+
+      return QuickTask.countDocuments({
+        user: { $in: toIdVariants([userId]) },
+        isDeleted: { $ne: true },
+      });
+    };
+
     const [milestoneDocs, qtCount] = await Promise.all([
       MilestoneTask.find(milestoneScope)
         .select("title dueDate status progress priority")
         .sort({ dueDate: 1 })
         .limit(10)
         .lean(),
-      QuickTask.countDocuments(
-        effectiveRole === "individual"
-          ? { user: userId, isDeleted: { $ne: true } }
-          : { organization: userOrgId, isDeleted: { $ne: true } }
-      ),
+      countQuickTasks(),
     ]);
 
     milestones = milestoneDocs.map((m) => ({
@@ -905,6 +1010,8 @@ export async function getAggregatedDashboardData(user, query = {}) {
       isPastDue,
       isDueToday,
       isRisk: !!t.isRisk,
+      isSubtask: Boolean(t.isSubtask || t.parentTaskId),
+      parentTaskId: t.parentTaskId ? String(t.parentTaskId) : null,
       hasSubtasks: Array.isArray(t.subtasks) && t.subtasks.length > 0,
       tags: t.tags || [],
     };

@@ -936,6 +936,45 @@ class EmailToTaskService {
     const safeFilename = `${uniqueId}${ext}`;
 
     try {
+      if (userId) {
+        try {
+          const { uploadSingleManagedFile } = await import("./storageUploadPipeline.js");
+          const { FileSourceType } = await import("../modals/storedFileModal.js");
+          const { storedFile } = await uploadSingleManagedFile({
+            userId,
+            buffer: attachment.content,
+            originalName: attachment.filename,
+            mimeType: attachment.contentType || "application/octet-stream",
+            sizeBytes: attachment.size || attachment.content?.length || 0,
+            sourceType: FileSourceType.EMAIL_ATTACHMENT,
+            scope: "email-attachments",
+            originalLocation: "email-to-task",
+          });
+          return {
+            _id: uniqueId,
+            originalName: storedFile.originalName,
+            filename: storedFile.storedFilename,
+            path: storedFile.storageKey,
+            size: storedFile.sizeBytes,
+            mimetype: storedFile.mimeType,
+            url: `/api/storage/files/${storedFile._id}/download`,
+            storedFileId: storedFile._id,
+            uploadedBy: userId,
+            uploadedAt: new Date(),
+            version: 1,
+            deleted: false,
+          };
+        } catch (storageErr) {
+          console.warn(
+            `[EmailToTaskService] Managed storage validation skipped/rejected attachment "${attachment.filename}":`,
+            storageErr.message
+          );
+          if (storageErr.code) {
+            return null;
+          }
+        }
+      }
+
       if (r2Storage.isR2Enabled()) {
         const key = `email-attachments/${safeFilename}`;
         await r2Storage.uploadToR2(

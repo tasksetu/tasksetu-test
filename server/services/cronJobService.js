@@ -86,8 +86,51 @@ export class CronJobService {
     // ✅ NEW: Check task assignments every 5 minutes — sends email + in-app for all task types
     this.scheduleTaskAssignmentEmailCheck();
 
+    // ✅ Storage Management System daily background jobs
+    this.scheduleStorageRecycleBinCleanup();
+    this.scheduleStorageReconciliation();
+
     this.isInitialized = true;
     console.log("All notification cron jobs initialized successfully");
+  }
+
+  /**
+   * Daily Recycle Bin permanent cleanup & expiry reminders (runs at 2:15 AM)
+   */
+  static scheduleStorageRecycleBinCleanup() {
+    cron.schedule("15 2 * * *", async () => {
+      try {
+        const { runExpiredRecycleBinCleanup } = await import("./storageRecycleBinService.js");
+        const { sendRecycleBinExpiryReminders } = await import("./storageNotificationService.js");
+        const cleanupRes = await runExpiredRecycleBinCleanup();
+        const reminderRes = await sendRecycleBinExpiryReminders();
+        console.log("✓ Storage Recycle Bin job completed:", { cleanupRes, reminderRes });
+      } catch (error) {
+        console.error("Error in storage Recycle Bin cleanup job:", error);
+      }
+    });
+    this.registerJob("storage-recycle-bin-cleanup");
+    console.log("✓ Storage Recycle Bin cleanup & reminders scheduled (2:15 AM daily)");
+  }
+
+  /**
+   * Daily Cloudflare R2 vs DB Storage Reconciliation (runs at 3:45 AM)
+   */
+  static scheduleStorageReconciliation() {
+    cron.schedule("45 3 * * *", async () => {
+      try {
+        const { getStorageSettings } = await import("./storageQuotaService.js");
+        const settings = await getStorageSettings();
+        if (!settings.reconciliationEnabled) return;
+        const { runStorageReconciliation } = await import("./storageReconciliationService.js");
+        const report = await runStorageReconciliation({ runType: "SCHEDULED" });
+        console.log("✓ Storage reconciliation completed:", report.summary);
+      } catch (error) {
+        console.error("Error in storage reconciliation job:", error);
+      }
+    });
+    this.registerJob("storage-reconciliation");
+    console.log("✓ Storage reconciliation scheduled (3:45 AM daily)");
   }
 
   /**

@@ -38,6 +38,7 @@ import ProcessStandardStepForm from "./forms/ProcessStandardStepForm";
 import ProcessEmailStepForm from "./forms/ProcessEmailStepForm";
 import ProcessMilestoneStepForm from "./forms/ProcessMilestoneStepForm";
 import ProcessApprovalStepForm from "./forms/ProcessApprovalStepForm";
+import { hasPopulatedEmailConfig } from "@/utils/taskHelpers";
 
 export function ProcessStepModal({
   isOpen,
@@ -63,7 +64,13 @@ export function ProcessStepModal({
     let typeLower = (step.subtaskType || step.taskType || "regular").toLowerCase();
     if (step.isApprovalTask || step.approvalRequired || typeLower === "approval") return "approval";
     if (step.isMilestone || typeLower === "milestone") return "milestone";
-    if (step.emailConfig || step.emailSubject || typeLower === "email") return "email";
+    if (
+      typeLower === "email" ||
+      step.emailSubject ||
+      step.emailBody ||
+      hasPopulatedEmailConfig(step.emailConfig)
+    )
+      return "email";
     return typeLower;
   };
 

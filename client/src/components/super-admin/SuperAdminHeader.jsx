@@ -1,8 +1,8 @@
+import { useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { ChevronRight, LogOut, User, Settings } from "lucide-react";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Button } from '@/components/ui/button';
+import { LogOut, Edit3, Lock } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,16 +10,25 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getInitials } from "@/lib/utils";
-import { Link } from "wouter";
+import { getUserDisplayName } from "@/lib/utils";
 import { UserAvatar } from "@/components/ui/user-avatar";
+import { getRoleDisplayName } from "../RoleSwitcher";
 import { useAuthStore } from "../../stores/useAuthStore";
+
 export default function SuperAdminHeader() {
   const [, setLocation] = useLocation();
-  const [location] = useLocation();
-  const { setUser, logout } = useAuthStore();
+  const { logout } = useAuthStore();
   const queryClient = useQueryClient();
-  
+
+  const cachedUser = useMemo(() => {
+    try {
+      const raw = localStorage.getItem("user");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const { data: authUser } = useQuery({
     queryKey: ["/api/auth/verify"],
   });
@@ -29,99 +38,100 @@ export default function SuperAdminHeader() {
     staleTime: 5 * 60 * 1000, // 5 minutes
   });
 
-  // Merge profile data with auth data
+  // Merge cached, auth, and profile data (profile takes highest priority)
   const user = {
+    ...cachedUser,
     ...authUser,
-    ...profileUser, // Profile data takes higher priority
+    ...profileUser,
   };
 
   const handleLogout = async () => {
     try {
       localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
+      sessionStorage.removeItem("expiredLicenseWarning");
+      sessionStorage.removeItem("expiredLicenseWarningShown");
       logout();
       queryClient.clear();
       setLocation("/login");
     } catch (error) {
       console.error("Logout error:", error);
-      // Force logout even if API call fails
       localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
+      sessionStorage.removeItem("expiredLicenseWarning");
+      sessionStorage.removeItem("expiredLicenseWarningShown");
       logout();
       queryClient.clear();
       setLocation("/login");
     }
   };
 
-  const getUserFullName = () => {
-    if (user?.firstName && user?.lastName) {
-      return `${user.firstName} ${user.lastName}`;
-    }
-    if (user?.firstName) {
-      return user.firstName;
-    }
-    if (user?.email) {
-      return user.email.split('@')[0];
-    }
-    return 'Super Admin';
-  };
-
-  const getBreadcrumbPath = () => {
-    const path = location.toLowerCase();
-    if (path === '/super-admin' || path === '/') return 'Dashboard';
-    if (path.includes('/companies')) return 'Companies Management';
-    if (path.includes('/users')) return 'Users Management';
-    if (path.includes('/logs')) return 'System Logs';
-    if (path.includes('/admins')) return 'Admin Management';
-    if (path.includes('/analytics')) return 'Platform Analytics';
-    if (path.includes('/settings')) return 'System Settings';
-    if (path.includes('/login-customization')) return 'Login Customization';
-    return 'Dashboard';
-  };
+  const displayName = getUserDisplayName(user) || "Super Admin";
+  const primaryRole =
+    user?.activeRole ||
+    (Array.isArray(user?.role) ? user.role[0] : user?.role) ||
+    "super_admin";
+  const roleLabel = getRoleDisplayName(primaryRole) || "Super Admin";
 
   return (
-    <header className="bg-white border-b border-gray-200 h-12 flex items-center justify-between px-4">
-      {/* Left side - Branding and user name */}
-      <div className="flex flex-col">
-        {/* <h1 className="text-sm font-semibold text-gray-900">TaskSetu</h1>
-        <span className="text-xs text-gray-600">{getUserFullName()}</span> */}
-      </div>
+    <header className="bg-white border-b border-gray-200 h-16 flex-shrink-0 flex items-center justify-end px-4 sm:px-6 shadow-xs">
+      {/* Right side - Secure session indicator & Profile menu */}
+      <div className="flex items-center space-x-2 sm:space-x-3">
+        <div className="hidden sm:flex items-center space-x-1.5 h-8 bg-blue-50 text-blue-700 px-2.5 rounded-sm text-xs md:text-sm">
+          <Lock className="w-3.5 h-3.5" />
+          <span className="font-medium">Secure Session</span>
+        </div>
 
-      {/* Right side - User menu */}
-      <div className="flex items-center space-x-3">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="rounded-full focus:outline-none focus:ring-0 focus:ring-offset-0">
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild> 
+            <Button
+              variant="ghost"
+              className="relative h-8 w-8 rounded-full p-0 hover:bg-gray-100 focus:outline-none focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
+            >
               <UserAvatar
                 user={user}
-                size="sm"
-                className="h-6 w-6"
+                size="md"
+                className="h-7 w-7 sm:h-8 sm:w-8"
               />
             </Button>
-            
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48 bg-slate-50">
-            <div className="px-2 py-1.5 text-xs text-gray-500">
-              Signed in as {getUserFullName()}
+          <DropdownMenuContent
+            className="w-56 sm:w-64 bg-white border border-gray-200 shadow-lg overflow-visible !rounded-sm"
+            align="end"
+            side="bottom"
+            sideOffset={4}
+          >
+            <div className="flex flex-col space-y-1 p-2 sm:p-3 bg-gray-50 border-b">
+              <p
+                className="text-xs sm:text-sm font-semibold text-gray-900 leading-none truncate"
+                title={displayName}
+              >
+                {displayName}
+              </p>
+              <p
+                className="text-xs text-gray-500 leading-none truncate"
+                title={user?.email}
+              >
+                {user?.email || ""}
+              </p>
+              <p className="text-xs text-blue-600 font-medium mt-1 capitalize">
+                {roleLabel}
+              </p>
             </div>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem className="cursor-pointer hover:bg-gray-50">
-              <Link href="/super-admin/edit-profile" className="flex items-center gap-2">
-                <User className="h-3 w-3" />
-                <span className="text-xs">Profile</span>
-              </Link>
-            </DropdownMenuItem>
-            <DropdownMenuItem className="cursor-pointer hover:bg-gray-50">
-              <Link href="/super-admin/settings" className="flex gap-2">
-                <Settings className="h-3 w-3 mr-2" />
-                <span className="text-xs">Settings</span>
-              </Link>
+            <DropdownMenuItem
+              onClick={() => setLocation("/super-admin/edit-profile")}
+              className="cursor-pointer hover:bg-gray-50 text-xs sm:text-sm"
+            >
+              <Edit3 className="mr-2 sm:mr-3 h-3 w-3 sm:h-4 sm:w-4 text-gray-500" />
+              <span>Edit Profile</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={handleLogout}
-              className="text-red-600 focus:text-red-600 cursor-pointer hover:bg-red-50"
+              className="cursor-pointer hover:bg-red-50 text-red-600 focus:text-red-600 text-xs sm:text-sm"
             >
-              <LogOut className="h-3 w-3 mr-2" />
-              <span className="text-xs">Logout</span>
+              <LogOut className="mr-2 sm:mr-3 h-3 w-3 sm:h-4 sm:w-4" />
+              <span>Log out</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

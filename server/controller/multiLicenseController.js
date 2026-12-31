@@ -11,6 +11,7 @@ import { emailService } from '../services/emailService.js';
 import mongoose from 'mongoose';
 import auditLogger from "../utils/auditLogger.js";
 import { superAdminNotification } from '../utils/superAdminNotification.js';
+import { syncUserStorageQuota } from '../services/storageQuotaService.js';
 
 /**
  * Create Razorpay order for license purchase
@@ -847,6 +848,12 @@ export const verifyLicensePayment = async (req, res) => {
     await session.commitTransaction();
     console.log('✅ Transaction committed successfully');
 
+    if (!organizationId && userId) {
+      syncUserStorageQuota(userId, { performedBy: userId }).catch((e) =>
+        console.warn('[multiLicenseController] Storage quota sync failed:', e.message)
+      );
+    }
+
     // 📧 Send invoice email to user (async, don't wait)
     if (createdTransactions.length > 0 && req.user.email) {
       const transactionData = createdTransactions[0].toObject ? createdTransactions[0].toObject() : createdTransactions[0];
@@ -1343,6 +1350,7 @@ export const assignLicenseToUser = async (req, res) => {
         user.license_code = license_code;
         user.seat_assigned = true;
         await user.save({ validateBeforeSave: false });
+        syncUserStorageQuota(user._id, { performedBy: req.user?.id }).catch(() => {});
 
         // Audit log for license assignment (Primary Admin bypass)
         await auditLogger.logLicenseAssignment(user, license_code, req.user, req);
@@ -1376,6 +1384,7 @@ export const assignLicenseToUser = async (req, res) => {
     user.license_instance_id = availableInstance._id;
     user.license_code = license_code;
     await user.save({ validateBeforeSave: false });
+    syncUserStorageQuota(user._id, { performedBy: req.user?.id }).catch(() => {});
 
     // Audit log for license assignment
     await auditLogger.logLicenseAssignment(user, license_code, req.user, req);
@@ -1463,6 +1472,7 @@ export const unassignLicenseFromUser = async (req, res) => {
     // Remove reference from user
     user.license_instance_id = null;
     await user.save({ validateBeforeSave: false });
+    syncUserStorageQuota(user._id, { performedBy: req.user?.id }).catch(() => {});
 
     // 📜 Log Audit Entry
     try {

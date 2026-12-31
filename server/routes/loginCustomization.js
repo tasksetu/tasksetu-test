@@ -6,6 +6,8 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { getStorageSettings } from "../services/storageQuotaService.js";
+import { validateFileFormat } from "../services/storageSecurityService.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -133,6 +135,30 @@ export const registerLoginCustomizationRoutes = (app) => {
       try {
         if (!req.file) {
           return res.status(400).json({ message: "No file uploaded" });
+        }
+
+        const storageSettings = await getStorageSettings();
+        const maxBytes = storageSettings?.defaultMaxFileSizeBytes || 25 * 1024 * 1024;
+        if (req.file.size > maxBytes) {
+          return res.status(413).json({
+            success: false,
+            code: "FILE_TOO_LARGE",
+            message: `Maximum file size allowed is ${Math.round(maxBytes / (1024 * 1024))} MB.`,
+          });
+        }
+        const fmt = validateFileFormat(req.file, storageSettings, [
+          "image/jpeg",
+          "image/jpg",
+          "image/png",
+          "image/gif",
+          "image/webp",
+        ]);
+        if (!fmt.valid) {
+          return res.status(400).json({
+            success: false,
+            code: fmt.code || "UNSUPPORTED_FORMAT",
+            message: fmt.message,
+          });
         }
 
         console.log("📤 Upload Details:");

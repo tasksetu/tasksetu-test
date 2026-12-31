@@ -7,8 +7,16 @@
 
 import React, { useState, useEffect } from "react";
 import { useParams } from "wouter";
-import { CheckCircle, AlertTriangle, Clock, FileText, Send, Loader2 } from "lucide-react";
+import { CheckCircle, AlertTriangle, Send, Loader2 } from "lucide-react";
 import { apiClient } from "../utils/apiClient";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  TaskSetuPublicShell,
+  TaskSetuFormCard,
+  TASKSETU_HEADER_GRADIENT,
+} from "@/components/forms/TaskSetuFormCard";
 
 export default function PublicFormPage() {
   const { token } = useParams();
@@ -87,143 +95,227 @@ export default function PublicFormPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="flex items-center gap-2 text-gray-500 font-medium">
-          <Loader2 className="w-5 h-5 animate-spin text-blue-600" /> Loading form...
+      <TaskSetuPublicShell maxWidthClass="max-w-xl">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 p-10 text-center">
+          <div className="w-12 h-12 rounded-sm bg-blue-50 border border-blue-100 flex items-center justify-center mx-auto mb-4">
+            <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+          </div>
+          <h2 className="text-base font-semibold text-slate-900">
+            Loading Form
+          </h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Preparing your TaskSetu form...
+          </p>
         </div>
-      </div>
+      </TaskSetuPublicShell>
     );
   }
 
   if (submitted || isAlreadySubmitted) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-xl shadow-lg border border-gray-100 p-8 max-w-md w-full text-center space-y-4">
-          <div className="w-16 h-16 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto">
-            <CheckCircle className="w-8 h-8" />
+      <TaskSetuPublicShell maxWidthClass="max-w-lg">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 overflow-hidden">
+          <div
+            className="px-6 py-5 text-white text-center"
+            style={{ background: TASKSETU_HEADER_GRADIENT }}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wider text-blue-200">
+              TaskSetu Public Form
+            </p>
           </div>
-          <h2 className="text-xl font-bold text-gray-900">
-            {submitted ? "Submission Received!" : "Form Already Submitted"}
-          </h2>
-          <p className="text-sm text-gray-600">
-            {submitted
-              ? `Thank you for completing the form${formData?.taskTitle ? ` for "${formData.taskTitle}"` : ""}. Your response has been recorded.`
-              : "Thank you! Your response for this form has already been submitted and recorded."}
-          </p>
+          <div className="p-8 text-center space-y-4">
+            <div className="w-16 h-16 bg-emerald-50 border border-emerald-200 text-emerald-600 rounded-sm flex items-center justify-center mx-auto">
+              <CheckCircle className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-900">
+              {submitted ? "Submission Received!" : "Form Already Submitted"}
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {submitted
+                ? `Thank you for completing the form${formData?.taskTitle ? ` for "${formData.taskTitle}"` : ""}. Your response has been recorded.`
+                : "Thank you! Your response for this form has already been submitted and recorded."}
+            </p>
+          </div>
         </div>
-      </div>
+      </TaskSetuPublicShell>
     );
   }
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-xl shadow-lg border border-gray-100 p-8 max-w-md w-full text-center space-y-4">
-          <div className="w-16 h-16 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto">
-            <AlertTriangle className="w-8 h-8" />
+      <TaskSetuPublicShell maxWidthClass="max-w-lg">
+        <div className="bg-white rounded-sm border border-slate-200/90 shadow-lg shadow-slate-900/5 overflow-hidden">
+          <div
+            className="px-6 py-5 text-white text-center"
+            style={{ background: TASKSETU_HEADER_GRADIENT }}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wider text-blue-200">
+              TaskSetu Public Form
+            </p>
           </div>
-          <h2 className="text-xl font-bold text-gray-900">Form Unavailable</h2>
-          <p className="text-sm text-gray-600">{error}</p>
+          <div className="p-8 text-center space-y-4">
+            <div className="w-16 h-16 bg-rose-50 border border-rose-200 text-rose-600 rounded-sm flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-900">Form Unavailable</h2>
+            <p className="text-sm text-slate-600">{error}</p>
+          </div>
         </div>
-      </div>
+      </TaskSetuPublicShell>
     );
   }
 
   const form = formData?.form;
   const fields = form?.fields || [];
+  const requiredCount = fields.filter(
+    (f) => f.isRequired || f.required,
+  ).length;
 
   return (
-    <div className="min-h-screen bg-gray-50 py-10 px-4">
-      <div className="max-w-2xl mx-auto space-y-6">
-        {/* Header Branding */}
-        <div className="bg-gradient-to-r from-blue-600 to-indigo-700 text-white rounded-xl p-6 shadow-md">
-          <div className="flex items-center gap-2 text-blue-200 text-xs font-semibold uppercase tracking-wider mb-1">
-            <FileText className="w-4 h-4" /> Tasksetu Public Form
-          </div>
-          <h1 className="text-2xl font-bold">{form?.title || formData?.taskTitle || "Form Submission"}</h1>
-          {form?.description && (
-            <p className="text-sm text-blue-100 mt-1 opacity-90">{form.description}</p>
-          )}
-          {formData?.recipientName && (
-            <div className="mt-3 text-xs text-blue-200 bg-white/10 rounded px-3 py-1.5 inline-block">
-              Recipient: <strong>{formData.recipientName}</strong> ({formData.recipientEmail})
+    <TaskSetuPublicShell maxWidthClass="max-w-2xl">
+      <form onSubmit={handleSubmit}>
+        <TaskSetuFormCard
+          title={form?.title || formData?.taskTitle || "Form Submission"}
+          description={form?.description}
+          badgeText="TaskSetu Public Form"
+          fieldCount={fields.length}
+          requiredCount={requiredCount}
+          recipientInfo={
+            formData?.recipientName
+              ? {
+                  name: formData.recipientName,
+                  email: formData.recipientEmail,
+                }
+              : null
+          }
+          footer={
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <p className="text-xs text-slate-500">
+                <span className="text-rose-500 font-semibold">*</span> Indicates
+                required fields
+              </p>
+              <Button
+                type="submit"
+                disabled={submitting}
+                className="px-7 h-10 bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm rounded-sm transition-colors flex items-center gap-2 shadow-sm shadow-blue-600/20"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Submitting...
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-4 h-4" />
+                    Submit Form
+                  </>
+                )}
+              </Button>
             </div>
-          )}
-        </div>
+          }
+        >
+          <div className="space-y-5">
+            {fields.length > 0 ? (
+              fields.map((field, idx) => {
+                const fieldKey =
+                  field.field_id ||
+                  field.field_code ||
+                  field.id ||
+                  field._id ||
+                  `field_${idx}`;
+                const isRequired = field.isRequired || field.required || false;
+                const helpText = field.helpText || field.description;
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-md border border-gray-200 p-6 space-y-5">
-          {fields.length > 0 ? (
-            fields.map((field, idx) => {
-              const fieldKey = field.field_id || field.field_code || field.id || field._id || `field_${idx}`;
-              const isRequired = field.isRequired || field.required || false;
-              const helpText = field.helpText || field.description;
+                return (
+                  <div key={fieldKey} className="space-y-1.5">
+                    <label className="block text-sm font-medium text-slate-700">
+                      {field.label || "Field"}{" "}
+                      {isRequired && (
+                        <span className="text-rose-500 font-semibold">*</span>
+                      )}
+                    </label>
+                    {helpText && (
+                      <p className="text-xs text-slate-500">{helpText}</p>
+                    )}
 
-              return (
-                <div key={fieldKey} className="space-y-1">
-                  <label className="block text-sm font-semibold text-gray-800">
-                    {field.label || "Field"} {isRequired && <span className="text-red-500">*</span>}
-                  </label>
-                  {helpText && <p className="text-xs text-gray-400">{helpText}</p>}
-
-                  {field.type === "textarea" ? (
-                    <textarea
-                      rows={3}
-                      required={isRequired}
-                      value={responses[fieldKey] !== undefined ? responses[fieldKey] : (field.default_value || "")}
-                      onChange={(e) => handleInputChange(fieldKey, e.target.value)}
-                      placeholder={field.placeholder || ""}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:border-2 focus:border-blue-500"
-                    />
-                  ) : field.type === "dropdown" || field.type === "select" ? (
-                    <select
-                      required={isRequired}
-                      value={responses[fieldKey] !== undefined ? responses[fieldKey] : (field.default_value || "")}
-                      onChange={(e) => handleInputChange(fieldKey, e.target.value)}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:border-2 focus:border-blue-500 bg-white"
-                    >
-                      <option value="">— Select an option —</option>
-                      {(field.options || []).map((opt, i) => {
-                        const optVal = typeof opt === "object" ? opt.value || opt.label : opt;
-                        const optLabel = typeof opt === "object" ? opt.label || opt.value : opt;
-                        return (
-                          <option key={i} value={optVal}>
-                            {optLabel}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  ) : (
-                    <input
-                      type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
-                      required={isRequired}
-                      value={responses[fieldKey] !== undefined ? responses[fieldKey] : (field.default_value || "")}
-                      onChange={(e) => handleInputChange(fieldKey, e.target.value)}
-                      placeholder={field.placeholder || ""}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:border-2 focus:border-blue-500"
-                    />
-                  )}
-                </div>
-              );
-            })
-          ) : (
-            <div className="text-center py-6 text-gray-400 text-sm italic">
-              No fields configured for this form.
-            </div>
-          )}
-
-          <div className="pt-4 border-t border-gray-100 flex justify-end">
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm rounded-lg transition-colors flex items-center gap-2 shadow-sm"
-            >
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              Submit Form
-            </button>
+                    {field.type === "textarea" ? (
+                      <Textarea
+                        rows={3}
+                        required={isRequired}
+                        value={
+                          responses[fieldKey] !== undefined
+                            ? responses[fieldKey]
+                            : field.default_value || ""
+                        }
+                        onChange={(e) =>
+                          handleInputChange(fieldKey, e.target.value)
+                        }
+                        placeholder={field.placeholder || ""}
+                        className="min-h-[88px] resize-y border-slate-300 bg-white rounded-sm text-slate-800 placeholder:text-slate-400 hover:border-slate-400 focus-visible:border-blue-600 focus-visible:ring-2 focus-visible:ring-blue-500/20 focus-visible:ring-offset-0"
+                      />
+                    ) : field.type === "dropdown" || field.type === "select" ? (
+                      <select
+                        required={isRequired}
+                        value={
+                          responses[fieldKey] !== undefined
+                            ? responses[fieldKey]
+                            : field.default_value || ""
+                        }
+                        onChange={(e) =>
+                          handleInputChange(fieldKey, e.target.value)
+                        }
+                        className="w-full h-9 px-3 border border-slate-300 rounded-sm text-sm text-slate-800 bg-white hover:border-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 transition-colors"
+                      >
+                        <option value="">— Select an option —</option>
+                        {(field.options || []).map((opt, i) => {
+                          const optVal =
+                            typeof opt === "object"
+                              ? opt.value || opt.label
+                              : opt;
+                          const optLabel =
+                            typeof opt === "object"
+                              ? opt.label || opt.value
+                              : opt;
+                          return (
+                            <option key={i} value={optVal}>
+                              {optLabel}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    ) : (
+                      <Input
+                        type={
+                          field.type === "number"
+                            ? "number"
+                            : field.type === "date"
+                              ? "date"
+                              : "text"
+                        }
+                        required={isRequired}
+                        value={
+                          responses[fieldKey] !== undefined
+                            ? responses[fieldKey]
+                            : field.default_value || ""
+                        }
+                        onChange={(e) =>
+                          handleInputChange(fieldKey, e.target.value)
+                        }
+                        placeholder={field.placeholder || ""}
+                        className="border-slate-300 bg-white rounded-sm text-slate-800 placeholder:text-slate-400 hover:border-slate-400 focus-visible:border-blue-600 focus-visible:ring-2 focus-visible:ring-blue-500/20 focus-visible:ring-offset-0"
+                      />
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              <div className="text-center py-8 border border-dashed border-slate-200 rounded-sm bg-slate-50/70 text-slate-500 text-sm">
+                No fields configured for this form.
+              </div>
+            )}
           </div>
-        </form>
-      </div>
-    </div>
+        </TaskSetuFormCard>
+      </form>
+    </TaskSetuPublicShell>
   );
 }

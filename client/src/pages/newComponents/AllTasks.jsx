@@ -96,6 +96,51 @@ const recalculateMilestonesInList = (tasks) => {
   });
 };
 
+/**
+ * Group recurring task instances by title under their latest instance while keeping
+ * regular and single-instance tasks flat.
+ */
+const groupRecurringTasks = (tasksList) => {
+  const recurringMap = new Map();
+  const regularTasks = [];
+
+  (tasksList || []).forEach((task) => {
+    if (task.isRecurring === true && task.taskType === "recurring") {
+      const title = task.title;
+      if (!recurringMap.has(title)) {
+        recurringMap.set(title, []);
+      }
+      recurringMap.get(title).push(task);
+    } else {
+      regularTasks.push(task);
+    }
+  });
+
+  const recurringGroups = [];
+  recurringMap.forEach((tasks) => {
+    const sortedTasks = [...tasks].sort(
+      (a, b) => new Date(a.dueDate) - new Date(b.dueDate),
+    );
+
+    if (sortedTasks.length > 1) {
+      const patternTask = sortedTasks[sortedTasks.length - 1];
+      const instances = sortedTasks.slice(0, -1);
+
+      recurringGroups.push({
+        ...patternTask,
+        isRecurringPattern: true,
+        recurringInstances: instances,
+        hasRecurringInstances: instances.length > 0,
+        instanceIds: instances.map((inst) => inst.id || inst._id),
+      });
+    } else if (sortedTasks.length === 1) {
+      regularTasks.push(sortedTasks[0]);
+    }
+  });
+
+  return [...regularTasks, ...recurringGroups];
+};
+
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
@@ -295,13 +340,8 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
   ]);
 
   // ── TanStack Query for tasks ───────────────────────────────────────────────
-  const {
-    data: tasksData,
-    isLoading: apiLoading,
-    error: apiError,
-    refetch: refetchTasks,
-  } = useQuery({
-    queryKey: [
+  const allTasksQueryKey = useMemo(
+    () => [
       "allTasks",
       activeRole,
       searchTerm,
@@ -312,6 +352,25 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
       assigneeFilter,
       showSnooze,
     ],
+    [
+      activeRole,
+      searchTerm,
+      statusFilter,
+      priorityFilter,
+      taskTypeFilter,
+      dueDateFilter,
+      assigneeFilter,
+      showSnooze,
+    ],
+  );
+
+  const {
+    data: tasksData,
+    isLoading: apiLoading,
+    error: apiError,
+    refetch: refetchTasks,
+  } = useQuery({
+    queryKey: allTasksQueryKey,
     queryFn: fetchTasksFn,
     enabled: !!localStorage.getItem("token") || !!activeRole,
     staleTime: 30 * 1000,
@@ -366,82 +425,38 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
       };
     },
     onMutate: async ({ taskId, newStatusCode, reason }) => {
-      await queryClient.cancelQueries({
-        queryKey: [
-          "allTasks",
-          activeRole,
-          searchTerm,
-          statusFilter,
-          priorityFilter,
-          taskTypeFilter,
-          dueDateFilter,
-          showSnooze,
-        ],
-      });
-      const previousTasks = queryClient.getQueryData([
-        "allTasks",
-        activeRole,
-        searchTerm,
-        statusFilter,
-        priorityFilter,
-        taskTypeFilter,
-        dueDateFilter,
-        showSnooze,
-      ]);
+      await queryClient.cancelQueries({ queryKey: allTasksQueryKey });
+      const previousTasks = queryClient.getQueryData(allTasksQueryKey);
 
       // Only perform optimistic UI update if no reason was supplied
       // (If a reason is supplied, this is an approval request, so the status should remain pending approval)
       if (!reason) {
-        queryClient.setQueryData(
-          [
-            "allTasks",
-            activeRole,
-            searchTerm,
-            statusFilter,
-            priorityFilter,
-            taskTypeFilter,
-            dueDateFilter,
-            showSnooze,
-          ],
-          (old) => {
-            if (!old) return old;
-            const statusObj = companyStatuses.find(
-              (s) => s.code === newStatusCode,
-            );
-            const mappedTasks = old.tasks.map((t) =>
-              t.id === taskId || t._id === taskId
-                ? {
-                    ...t,
-                    status: newStatusCode,
-                    statusColor: statusObj?.color,
-                    progress: newStatusCode === "DONE" ? 100 : t.progress,
-                  }
-                : t,
-            );
-            return {
-              ...old,
-              tasks: recalculateMilestonesInList(mappedTasks),
-            };
-          },
-        );
+        queryClient.setQueryData(allTasksQueryKey, (old) => {
+          if (!old) return old;
+          const statusObj = companyStatuses.find(
+            (s) => s.code === newStatusCode,
+          );
+          const mappedTasks = old.tasks.map((t) =>
+            t.id === taskId || t._id === taskId
+              ? {
+                  ...t,
+                  status: newStatusCode,
+                  statusColor: statusObj?.color,
+                  progress: newStatusCode === "DONE" ? 100 : t.progress,
+                }
+              : t,
+          );
+          return {
+            ...old,
+            tasks: recalculateMilestonesInList(mappedTasks),
+          };
+        });
       }
 
       return { previousTasks };
     },
     onError: (err, variables, context) => {
-      queryClient.setQueryData(
-        [
-          "allTasks",
-          activeRole,
-          searchTerm,
-          statusFilter,
-          priorityFilter,
-          taskTypeFilter,
-          dueDateFilter,
-          showSnooze,
-        ],
-        context?.previousTasks,
-      );
+      queryClient.setQueryData(allTasksQueryKey, context?.previousTasks);
       showErrorToast?.(err.response?.data?.message || err.message || "Failed to update status");
     },
     onSuccess: (data) => {
@@ -460,6 +475,98 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
       showSuccessToast?.(
         `Task "${data.taskTitle}" status updated to "${newStatus?.label || data.newStatusCode}"`,
       );
+      queryClient.invalidateQueries({ queryKey: ["allTasks"] });
+    },
+  });
+
+  // ── Optimistic title update mutations (TanStack Query) ─────────────────────
+  const updateTaskTitleMutation = useMutation({
+    mutationFn: async ({ taskId, title }) => {
+      const response = await axios.put(
+        `/api/tasks/${taskId}`,
+        { title },
+        {
+          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+        },
+      );
+      return response.data;
+    },
+    onMutate: async ({ taskId, title }) => {
+      await queryClient.cancelQueries({ queryKey: allTasksQueryKey });
+      const previousTasks = queryClient.getQueryData(allTasksQueryKey);
+
+      queryClient.setQueryData(allTasksQueryKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: old.tasks.map((t) =>
+            t.id === taskId || t._id === taskId ? { ...t, title } : t,
+          ),
+        };
+      });
+
+      return { previousTasks };
+    },
+    onError: (err, _variables, context) => {
+      if (context?.previousTasks) {
+        queryClient.setQueryData(allTasksQueryKey, context.previousTasks);
+      }
+      showErrorToast?.(
+        err.response?.data?.message || "Failed to update task title",
+      );
+    },
+    onSuccess: () => {
+      showSuccessToast?.("Task title updated");
+      queryClient.invalidateQueries({ queryKey: ["allTasks"] });
+    },
+  });
+
+  const updateSubtaskTitleMutation = useMutation({
+    mutationFn: async ({ parentTaskId, subtaskId, title }) => {
+      const response = await axios.put(
+        `/api/tasks/${parentTaskId}/subtasks/${subtaskId}`,
+        { title },
+        {
+          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+        },
+      );
+      return response.data;
+    },
+    onMutate: async ({ parentTaskId, subtaskId, title }) => {
+      await queryClient.cancelQueries({ queryKey: allTasksQueryKey });
+      const previousTasks = queryClient.getQueryData(allTasksQueryKey);
+
+      queryClient.setQueryData(allTasksQueryKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: old.tasks.map((t) =>
+            t.id === parentTaskId || t._id === parentTaskId
+              ? {
+                  ...t,
+                  subtasks: t.subtasks?.map((s) =>
+                    s.id === subtaskId || s._id === subtaskId
+                      ? { ...s, title }
+                      : s,
+                  ),
+                }
+              : t,
+          ),
+        };
+      });
+
+      return { previousTasks };
+    },
+    onError: (err, _variables, context) => {
+      if (context?.previousTasks) {
+        queryClient.setQueryData(allTasksQueryKey, context.previousTasks);
+      }
+      showErrorToast?.(
+        err.response?.data?.message || "Failed to update subtask title",
+      );
+    },
+    onSuccess: () => {
+      showSuccessToast?.("Subtask title updated");
       queryClient.invalidateQueries({ queryKey: ["allTasks"] });
     },
   });
@@ -483,24 +590,12 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
   } = useTaskOperations({
     apiTasks,
     setApiTasks: (updater) => {
-      queryClient.setQueryData(
-        [
-          "allTasks",
-          activeRole,
-          searchTerm,
-          statusFilter,
-          priorityFilter,
-          taskTypeFilter,
-          dueDateFilter,
-          showSnooze,
-        ],
-        (old) => {
-          if (!old) return old;
-          const newTasks =
-            typeof updater === "function" ? updater(old.tasks) : updater;
-          return { ...old, tasks: recalculateMilestonesInList(newTasks) };
-        },
-      );
+      queryClient.setQueryData(allTasksQueryKey, (old) => {
+        if (!old) return old;
+        const newTasks =
+          typeof updater === "function" ? updater(old.tasks) : updater;
+        return { ...old, tasks: recalculateMilestonesInList(newTasks) };
+      });
     },
     refetchTasks,
     showSuccessToast,
@@ -576,95 +671,46 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
     taskTypeFilter,
     dueDateFilter,
     assigneeFilter,
+    completedTodayFilter,
     showSnooze,
     statusSort,
   ]);
 
   // ── IMPORTANT: Group recurring tasks and handle pagination properly ─────────
   const { groupedTasksForDisplay, totalDisplayableTasks } = useMemo(() => {
-    // Separate recurring pattern tasks and regular tasks
-    const recurringMap = new Map(); // Map by title to group recurring tasks
-    const regularTasks = [];
-
-    apiTasks.forEach((task) => {
-      // Identify recurring pattern task (based on your backend structure)
-      if (task.isRecurring === true && task.taskType === "recurring") {
-        const title = task.title;
-        if (!recurringMap.has(title)) {
-          recurringMap.set(title, []);
-        }
-        recurringMap.get(title).push(task);
-      } else {
-        regularTasks.push(task);
-      }
-    });
-
-    // Process each recurring group to create parent with instances
-    const recurringGroups = [];
-    recurringMap.forEach((tasks, title) => {
-      // Sort by due date (oldest first)
-      const sortedTasks = [...tasks].sort((a, b) => {
-        return new Date(a.dueDate) - new Date(b.dueDate);
-      });
-
-      if (sortedTasks.length > 1) {
-        // The LATEST task becomes the parent pattern (shown in main list)
-        const patternTask = sortedTasks[sortedTasks.length - 1];
-        // All OTHER tasks become instances (shown when expanded)
-        const instances = sortedTasks.slice(0, -1);
-
-        recurringGroups.push({
-          ...patternTask,
-          isRecurringPattern: true,
-          recurringInstances: instances,
-          hasRecurringInstances: instances.length > 0,
-          // Store all instance IDs for reference
-          instanceIds: instances.map((inst) => inst.id || inst._id),
-        });
-      } else if (sortedTasks.length === 1) {
-        // Single recurring task - treat as regular task
-        regularTasks.push(sortedTasks[0]);
-      }
-    });
-
-    // Combine: first regular tasks, then recurring groups
-    const allDisplayableTasks = [...regularTasks, ...recurringGroups];
-
-    // Total count for pagination = regular tasks + recurring groups (parent tasks only)
-    const totalCount = allDisplayableTasks.length;
-
+    const allDisplayableTasks = groupRecurringTasks(apiTasks);
     return {
       groupedTasksForDisplay: allDisplayableTasks,
-      totalDisplayableTasks: totalCount,
+      totalDisplayableTasks: allDisplayableTasks.length,
     };
   }, [apiTasks]);
 
-  // Apply filters to grouped tasks
-  const filteredTasks = useMemo(
-    () =>
-      applyFiltering(groupedTasksForDisplay, {
-        searchTerm,
-        statusFilter,
-        priorityFilter,
-        taskTypeFilter,
-        dueDateFilter,
-        windowCalendarSpecificDate: window.calendarSpecificDate,
-        assigneeFilter,
-        assigneeFilterName,
-        completedTodayFilter,
-      }),
-    [
-      groupedTasksForDisplay,
+  // Filter individual tasks/instances BEFORE grouping recurring patterns so
+  // instance-level filters (e.g. due_today, completedToday, status) match specific occurrences.
+  const filteredTasks = useMemo(() => {
+    const matchingTasks = applyFiltering(apiTasks, {
       searchTerm,
       statusFilter,
       priorityFilter,
       taskTypeFilter,
       dueDateFilter,
+      windowCalendarSpecificDate: window.calendarSpecificDate,
       assigneeFilter,
       assigneeFilterName,
       completedTodayFilter,
-    ],
-  );
+    });
+    return groupRecurringTasks(matchingTasks);
+  }, [
+    apiTasks,
+    searchTerm,
+    statusFilter,
+    priorityFilter,
+    taskTypeFilter,
+    dueDateFilter,
+    assigneeFilter,
+    assigneeFilterName,
+    completedTodayFilter,
+  ]);
 
   // Custom sorting for status column
   const getStatusWeight = (status) => {
@@ -698,6 +744,7 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
     taskTypeFilter !== "all" ||
     dueDateFilter !== "all" ||
     (assigneeFilter && assigneeFilter !== "all") ||
+    completedTodayFilter ||
     showSnooze ||
     statusSort !== "none"
   );
@@ -773,66 +820,38 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
   const handleNavigateToTask = (taskId) => navigate(`/tasks/${taskId}`);
   const handleToggleTaskExpansion = (taskId) => toggleTaskExpansion(taskId);
 
+  const savingTaskTitleRef = useRef(null);
+  const savingSubtaskTitleRef = useRef(null);
+
   // Inline title editing
   const handleTaskTitleClick = (task) => {
     if (!canEditTaskTitle(task, currentUser)) {
       handleNavigateToTask(task.id || task._id);
       return;
     }
+    savingTaskTitleRef.current = null;
     setEditingTaskId(task.id || task._id);
     setEditingTitle(task.title);
   };
 
-  const handleTitleSave = async (taskId) => {
-    const original = apiTasks.find((t) => t.id === taskId);
-    if (editingTitle.trim() && editingTitle.trim() !== original?.title) {
-      try {
-        await axios.put(
-          `/api/tasks/${taskId}`,
-          { title: editingTitle.trim() },
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("token")}`,
-            },
-          },
-        );
+  const handleTitleSave = (taskId) => {
+    if (savingTaskTitleRef.current === taskId) return;
+    savingTaskTitleRef.current = taskId;
 
-        queryClient.setQueryData(
-          [
-            "allTasks",
-            activeRole,
-            searchTerm,
-            statusFilter,
-            priorityFilter,
-            taskTypeFilter,
-            dueDateFilter,
-            showSnooze,
-          ],
-          (old) => {
-            if (!old) return old;
-            return {
-              ...old,
-              tasks: old.tasks.map((t) =>
-                t.id === taskId ? { ...t, title: editingTitle.trim() } : t,
-              ),
-            };
-          },
-        );
-
-        showSuccessToast?.("Task title updated");
-      } catch (error) {
-        showErrorToast?.(
-          error.response?.data?.message || "Failed to update task title",
-        );
-      }
-    }
+    const trimmed = editingTitle.trim();
+    const original = apiTasks.find((t) => t.id === taskId || t._id === taskId);
     setEditingTaskId(null);
     setEditingTitle("");
+
+    if (trimmed && trimmed !== original?.title) {
+      updateTaskTitleMutation.mutate({ taskId, title: trimmed });
+    }
   };
 
   const handleTitleKeyDown = (e, taskId) => {
     if (e.key === "Enter") handleTitleSave(taskId);
     else if (e.key === "Escape") {
+      savingTaskTitleRef.current = taskId;
       setEditingTaskId(null);
       setEditingTitle("");
     }
@@ -844,75 +863,36 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
       handleNavigateToTask(parentTaskId || subtask.parentTaskId || subtask._id || subtask.id);
       return;
     }
+    savingSubtaskTitleRef.current = null;
     setEditingSubtaskId(subtask._id || subtask.id);
     setEditingSubtaskTitle(subtask.title);
   };
 
-  const handleSubtaskTitleSave = async (subtaskId, parentTaskId) => {
+  const handleSubtaskTitleSave = (subtaskId, parentTaskId) => {
+    if (savingSubtaskTitleRef.current === subtaskId) return;
+    savingSubtaskTitleRef.current = subtaskId;
+
+    const trimmed = editingSubtaskTitle.trim();
     const parentTask = apiTasks.find((t) => (t._id || t.id) === parentTaskId);
     const currentSubtask = parentTask?.subtasks?.find(
       (s) => (s._id || s.id) === subtaskId,
     );
-    if (
-      editingSubtaskTitle.trim() &&
-      editingSubtaskTitle.trim() !== currentSubtask?.title
-    ) {
-      try {
-        await axios.put(
-          `/api/tasks/${parentTaskId}/subtasks/${subtaskId}`,
-          { title: editingSubtaskTitle.trim() },
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("token")}`,
-            },
-          },
-        );
-
-        queryClient.setQueryData(
-          [
-            "allTasks",
-            activeRole,
-            searchTerm,
-            statusFilter,
-            priorityFilter,
-            taskTypeFilter,
-            dueDateFilter,
-            showSnooze,
-          ],
-          (old) => {
-            if (!old) return old;
-            return {
-              ...old,
-              tasks: old.tasks.map((t) =>
-                (t._id || t.id) === parentTaskId
-                  ? {
-                      ...t,
-                      subtasks: t.subtasks?.map((s) =>
-                        (s._id || s.id) === subtaskId
-                          ? { ...s, title: editingSubtaskTitle.trim() }
-                          : s,
-                      ),
-                    }
-                  : t,
-              ),
-            };
-          },
-        );
-
-        showSuccessToast?.("Subtask title updated");
-      } catch (error) {
-        showErrorToast?.(
-          error.response?.data?.message || "Failed to update subtask title",
-        );
-      }
-    }
     setEditingSubtaskId(null);
     setEditingSubtaskTitle("");
+
+    if (trimmed && trimmed !== currentSubtask?.title) {
+      updateSubtaskTitleMutation.mutate({
+        parentTaskId,
+        subtaskId,
+        title: trimmed,
+      });
+    }
   };
 
   const handleSubtaskTitleKeyDown = (e, subtaskId, parentTaskId) => {
     if (e.key === "Enter") handleSubtaskTitleSave(subtaskId, parentTaskId);
     else if (e.key === "Escape") {
+      savingSubtaskTitleRef.current = subtaskId;
       setEditingSubtaskId(null);
       setEditingSubtaskTitle("");
     }
@@ -959,36 +939,24 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
         },
       );
 
-      queryClient.setQueryData(
-        [
-          "allTasks",
-          activeRole,
-          searchTerm,
-          statusFilter,
-          priorityFilter,
-          taskTypeFilter,
-          dueDateFilter,
-          showSnooze,
-        ],
-        (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            tasks: old.tasks.map((t) =>
-              t.id === parentTaskId || t._id === parentTaskId
-                ? {
-                    ...t,
-                    subtasks: t.subtasks?.map((s) =>
-                      s.id === subtaskId || s._id === subtaskId
-                        ? { ...s, status: newStatus }
-                        : s,
-                    ),
-                  }
-                : t,
-            ),
-          };
-        },
-      );
+      queryClient.setQueryData(allTasksQueryKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: old.tasks.map((t) =>
+            t.id === parentTaskId || t._id === parentTaskId
+              ? {
+                  ...t,
+                  subtasks: t.subtasks?.map((s) =>
+                    s.id === subtaskId || s._id === subtaskId
+                      ? { ...s, status: newStatus }
+                      : s,
+                  ),
+                }
+              : t,
+          ),
+        };
+      });
 
       showSuccessToast?.("Subtask status updated");
     } catch (error) {
@@ -1029,34 +997,22 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
         },
       );
 
-      queryClient.setQueryData(
-        [
-          "allTasks",
-          activeRole,
-          searchTerm,
-          statusFilter,
-          priorityFilter,
-          taskTypeFilter,
-          dueDateFilter,
-          showSnooze,
-        ],
-        (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            tasks: old.tasks.map((t) =>
-              t.id === parentTaskId || t._id === parentTaskId
-                ? {
-                    ...t,
-                    subtasks: t.subtasks?.filter(
-                      (s) => s.id !== subtaskId && s._id !== subtaskId,
-                    ),
-                  }
-                : t,
-            ),
-          };
-        },
-      );
+      queryClient.setQueryData(allTasksQueryKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: old.tasks.map((t) =>
+            t.id === parentTaskId || t._id === parentTaskId
+              ? {
+                  ...t,
+                  subtasks: t.subtasks?.filter(
+                    (s) => s.id !== subtaskId && s._id !== subtaskId,
+                  ),
+                }
+              : t,
+          ),
+        };
+      });
 
       showSuccessToast?.("Subtask deleted");
     } catch (error) {
@@ -1309,6 +1265,7 @@ export default function AllTasks({ onCreateTask, initialDueDateFilter }) {
               handleMarkAsRisk={handleMarkAsRisk}
               handleQuickMarkAsDone={handleQuickMarkAsDone}
               handleDeleteTask={handleDeleteTask}
+              handleBulkDeleteTasks={handleBulkDeleteTasks}
               handleEditSubtask={handleEditSubtask}
               handleDeleteSubtask={handleDeleteSubtask}
               selectedTasks={selectedTasks}

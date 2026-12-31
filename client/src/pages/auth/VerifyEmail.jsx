@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,6 +34,7 @@ export default function VerifyEmail() {
   const [isTokenValid, setIsTokenValid] = useState(null); // null = loading, true = valid, false = invalid
   const passwordRequirements = getPasswordRequirements(password);
   const [isResending, setIsResending] = useState(false); // added
+  const hasFiredSignupSuccessRef = useRef(false);
 
   // Derived validity: enable submit only when rules pass and passwords match
   const { valid: isPasswordValid } = validatePassword(password);
@@ -42,11 +43,37 @@ export default function VerifyEmail() {
   const isFormValid = isPasswordValid && isConfirmMatch;
 
   useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const token = urlParams.get("token");
-    const name = urlParams.get("name");
-    const email = urlParams.get("email");
-    const org = urlParams.get("org");
+    let params = null;
+
+    if (window.location.search) {
+      const urlParams = new URLSearchParams(window.location.search);
+      params = {
+        token: urlParams.get("token") || "",
+        name: urlParams.get("name") || "",
+        email: urlParams.get("email") || "",
+        org: urlParams.get("org") || "",
+      };
+      window.__tsVerifyParams = params;
+      try {
+        window.sessionStorage.setItem(
+          "ts_verify_params",
+          JSON.stringify(params),
+        );
+      } catch (_) {}
+      window.history.replaceState(null, "", "/verify");
+    } else if (window.__tsVerifyParams) {
+      params = window.__tsVerifyParams;
+    } else {
+      try {
+        const raw = window.sessionStorage.getItem("ts_verify_params");
+        if (raw) params = JSON.parse(raw);
+      } catch (_) {}
+    }
+
+    const token = params?.token || "";
+    const name = params?.name || "";
+    const email = params?.email || "";
+    const org = params?.org || "";
 
     if (!token) {
       setIsTokenValid(false);
@@ -157,6 +184,20 @@ export default function VerifyEmail() {
       const result = await response.json();
 
       if (response.ok) {
+        if (
+          result?.firstTimeActivation === true &&
+          !hasFiredSignupSuccessRef.current
+        ) {
+          hasFiredSignupSuccessRef.current = true;
+          window.dataLayer = window.dataLayer || [];
+          window.dataLayer.push({ event: "ts_signup_success" });
+        }
+
+        delete window.__tsVerifyParams;
+        try {
+          window.sessionStorage.removeItem("ts_verify_params");
+        } catch (_) {}
+
         // 1) Prefer token/user from verify response
         if (result?.token) {
           localStorage.setItem("token", result.token);

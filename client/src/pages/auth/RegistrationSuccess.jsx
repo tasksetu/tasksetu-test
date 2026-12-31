@@ -36,6 +36,11 @@ export default function RegistrationSuccess() {
         setRegistrationType(storedType);
       }
     }
+
+    // Keep URL clean (remove email query param if opened from an old link)
+    if (urlParams.has("email")) {
+      window.history.replaceState(null, "", "/registration-success");
+    }
   }, [setLocation]);
 
   const getTitle = () => {

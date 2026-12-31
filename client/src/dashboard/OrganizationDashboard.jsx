@@ -399,7 +399,7 @@ const OrganizationDashboard = () => {
 
   const moduleUsage = useMemo(() => {
     const quick = aggregatedModuleUsage?.quickTasks || 0;
-    const full = Math.max(0, (aggregatedModuleUsage?.fullTasks || 0) - quick);
+    const full = aggregatedModuleUsage?.fullTasks || 0;
     return { quick, full };
   }, [aggregatedModuleUsage]);
 

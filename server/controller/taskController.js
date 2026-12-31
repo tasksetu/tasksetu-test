@@ -57,6 +57,13 @@ import Task from "../modals/taskModal.js";
 import TaskStatusConfig from "../modals/taskStatusConfigModal.js";
 import TaskPriorityConfig from "../modals/taskPriorityConfigModal.js";
 import { LinkedTaskService } from "../workflow/LinkedTaskService.js";
+import { StoredFile, FileSourceType, FileStatus } from "../modals/storedFileModal.js";
+import {
+  persistMulterFilesForUser,
+  handleStorageUploadError,
+  linkStoredFilesToEntity,
+} from "../services/storageUploadPipeline.js";
+import { softDeleteStoredFile } from "../services/storageRecycleBinService.js";
 
 /**
  * 🔄 Recalculate and update parent task status & progress based on active subtasks
@@ -88,8 +95,7 @@ export const recalculateParentTaskStatusAndProgress = async (
         st.status === "DONE" ||
         st.status === "completed";
       const isRejectedOrCancelled =
-        st.approvalStatus === "rejected" ||
-        st.status === "CANCELLED";
+        st.approvalStatus === "rejected" || st.status === "CANCELLED";
 
       if (isApprovedOrDone || isRejectedOrCancelled) {
         return sum + 100;
@@ -119,7 +125,10 @@ export const recalculateParentTaskStatusAndProgress = async (
 
     let newParentStatus = parentTask.status;
 
-    if (parentTask.status === "CANCELLED" || (cancelledCount > 0 && doneCount + cancelledCount === allSubtasks.length)) {
+    if (
+      parentTask.status === "CANCELLED" ||
+      (cancelledCount > 0 && doneCount + cancelledCount === allSubtasks.length)
+    ) {
       newParentStatus = "CANCELLED";
     } else if (doneCount === allSubtasks.length) {
       newParentStatus = "DONE";
@@ -255,10 +264,14 @@ export const getManagerSubordinateIds = async (userId, organizationId) => {
           if (orgId) {
             hierarchyQuery.organization_id = orgId;
           }
-          const hierarchyReports = await OrganizationHierarchyModel.find(hierarchyQuery)
+          const hierarchyReports = await OrganizationHierarchyModel.find(
+            hierarchyQuery,
+          )
             .select("reporty")
             .lean();
-          hierarchyReportyIds = hierarchyReports.map((h) => String(h.reporty)).filter(Boolean);
+          hierarchyReportyIds = hierarchyReports
+            .map((h) => String(h.reporty))
+            .filter(Boolean);
         } catch (hErr) {
           // ignore hierarchy error
         }
@@ -294,7 +307,7 @@ export const checkTaskOrSubtaskVisibility = (
   user,
   subordinateIds = [],
   userRoles = [],
-  activeRole = null
+  activeRole = null,
 ) => {
   if (!taskOrSubtask || !user) return false;
 
@@ -408,7 +421,7 @@ export const filterVisibleSubtasks = (
   user,
   subordinateIds = [],
   userRoles = [],
-  activeRole = null
+  activeRole = null,
 ) => {
   if (!Array.isArray(subtasks) || subtasks.length === 0) return [];
   const roles =
@@ -433,7 +446,7 @@ export const filterVisibleSubtasks = (
   }
 
   return subtasks.filter((st) =>
-    checkTaskOrSubtaskVisibility(st, user, subordinateIds, roles, activeRole)
+    checkTaskOrSubtaskVisibility(st, user, subordinateIds, roles, activeRole),
   );
 };
 // ✅ Lifecycle Flow: OPEN → IN PROGRESS → DONE
@@ -600,7 +613,10 @@ async function ensureDefaultTaskPriorityConfigs(organizationId, userId = null) {
 async function recalcUserTaskCounters(userId) {
   try {
     if (!userId) return;
-    const uid = typeof userId === "object" ? (userId._id?.toString() || userId.id?.toString()) : String(userId);
+    const uid =
+      typeof userId === "object"
+        ? userId._id?.toString() || userId.id?.toString()
+        : String(userId);
     if (!uid || !mongoose.Types.ObjectId.isValid(uid)) return;
     const assignedCount = await Task.countDocuments({
       assignedTo: uid,
@@ -754,13 +770,21 @@ async function createTaskNotification(triggerEvent, task, options = {}) {
 }
 
 // 🔔 Helper: Notify approval task approvers when a re-initiated context step is completed
-async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtask, completerUser) {
+async function checkAndNotifyApprovalTaskOnContextStepCompletion(
+  completedSubtask,
+  completerUser,
+) {
   try {
     if (!completedSubtask) return;
     const Task = (await import("../modals/taskModal.js")).default;
-    const subtaskIdStr = (completedSubtask._id || completedSubtask.id)?.toString();
+    const subtaskIdStr = (
+      completedSubtask._id || completedSubtask.id
+    )?.toString();
 
-    let rawParentId = completedSubtask.parentTask || completedSubtask.parentTaskId || completedSubtask.parentId;
+    let rawParentId =
+      completedSubtask.parentTask ||
+      completedSubtask.parentTaskId ||
+      completedSubtask.parentId;
     if (typeof rawParentId === "object" && rawParentId !== null) {
       rawParentId = rawParentId._id || rawParentId.id || rawParentId;
     }
@@ -774,7 +798,7 @@ async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtas
     let approvalSubtasks = [];
     if (Array.isArray(parentTaskDoc.subtasks)) {
       approvalSubtasks = parentTaskDoc.subtasks.filter(
-        (st) => st.isApprovalTask || st.taskType === "approval"
+        (st) => st.isApprovalTask || st.taskType === "approval",
       );
     }
 
@@ -786,14 +810,22 @@ async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtas
 
     const allApprovals = [...approvalSubtasks, ...dbSubtasks];
     const completerName = completerUser
-      ? `${completerUser.firstName || ""} ${completerUser.lastName || ""}`.trim() || completerUser.email || "Assignee"
+      ? `${completerUser.firstName || ""} ${completerUser.lastName || ""}`.trim() ||
+        completerUser.email ||
+        "Assignee"
       : "Context Step Assignee";
 
     for (const appSt of allApprovals) {
-      if (!Array.isArray(appSt.approvalCycles) || appSt.approvalCycles.length === 0) continue;
+      if (
+        !Array.isArray(appSt.approvalCycles) ||
+        appSt.approvalCycles.length === 0
+      )
+        continue;
 
       const lastCycle = appSt.approvalCycles[appSt.approvalCycles.length - 1];
-      const reinitIdStr = lastCycle?.reinitiatedSubtaskId ? lastCycle.reinitiatedSubtaskId.toString() : null;
+      const reinitIdStr = lastCycle?.reinitiatedSubtaskId
+        ? lastCycle.reinitiatedSubtaskId.toString()
+        : null;
 
       if (
         lastCycle?.actionTaken === "reinitiate_context_step" &&
@@ -804,10 +836,14 @@ async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtas
           const targetAppId = (appSt._id || appSt.id).toString();
           const targetAppDoc = await Task.findById(targetAppId);
           if (targetAppDoc) {
-            if (Array.isArray(targetAppDoc.approvalCycles) && targetAppDoc.approvalCycles.length > 0) {
+            if (
+              Array.isArray(targetAppDoc.approvalCycles) &&
+              targetAppDoc.approvalCycles.length > 0
+            ) {
               const cycleIndex = targetAppDoc.approvalCycles.length - 1;
               targetAppDoc.approvalCycles[cycleIndex].isResolved = true;
-              targetAppDoc.approvalCycles[cycleIndex].contextStepCompleted = true;
+              targetAppDoc.approvalCycles[cycleIndex].contextStepCompleted =
+                true;
               targetAppDoc.approvalCycles[cycleIndex].resolvedAt = new Date();
             }
             targetAppDoc.approvalStatus = "pending";
@@ -818,14 +854,20 @@ async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtas
         }
         if (Array.isArray(parentTaskDoc.subtasks)) {
           const appIdx = parentTaskDoc.subtasks.findIndex(
-            (st) => (st._id || st.id)?.toString() === (appSt._id || appSt.id)?.toString()
+            (st) =>
+              (st._id || st.id)?.toString() ===
+              (appSt._id || appSt.id)?.toString(),
           );
           if (appIdx >= 0) {
             const embeddedApp = parentTaskDoc.subtasks[appIdx];
-            if (Array.isArray(embeddedApp.approvalCycles) && embeddedApp.approvalCycles.length > 0) {
+            if (
+              Array.isArray(embeddedApp.approvalCycles) &&
+              embeddedApp.approvalCycles.length > 0
+            ) {
               const cycleIndex = embeddedApp.approvalCycles.length - 1;
               embeddedApp.approvalCycles[cycleIndex].isResolved = true;
-              embeddedApp.approvalCycles[cycleIndex].contextStepCompleted = true;
+              embeddedApp.approvalCycles[cycleIndex].contextStepCompleted =
+                true;
               embeddedApp.approvalCycles[cycleIndex].resolvedAt = new Date();
             }
             embeddedApp.approvalStatus = "pending";
@@ -838,7 +880,8 @@ async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtas
         const approverIds = [];
         if (Array.isArray(appSt.approvers)) {
           appSt.approvers.forEach((appr) => {
-            const apprId = typeof appr === "object" ? (appr._id || appr.id) : appr;
+            const apprId =
+              typeof appr === "object" ? appr._id || appr.id : appr;
             if (apprId) approverIds.push(apprId.toString());
           });
         }
@@ -847,22 +890,30 @@ async function checkAndNotifyApprovalTaskOnContextStepCompletion(completedSubtas
         }
 
         const uniqueApproverIds = Array.from(new Set(approverIds));
-        const contextStepTitle = completedSubtask.title || completedSubtask.name || "Context Step";
+        const contextStepTitle =
+          completedSubtask.title || completedSubtask.name || "Context Step";
         const approvalTitle = appSt.title || appSt.name || "Approval Subtask";
 
         for (const targetUserId of uniqueApproverIds) {
-          await createTaskNotification(TriggerEvent.TASK_UPDATED, parentTaskDoc, {
-            targetUserId,
-            title: `Context Step Completed - ${approvalTitle} Ready`,
-            message: `The re-initiated context step "${contextStepTitle}" has been completed by ${completerName}. Approval subtask "${approvalTitle}" is now ready for your review and approval (Cycle ${appSt.currentCycle || (lastCycle.cycleNumber + 1)}).`,
-            priority: NotificationPriority.HIGH,
-            channels: [ChannelType.IN_APP, ChannelType.EMAIL],
-          });
+          await createTaskNotification(
+            TriggerEvent.TASK_UPDATED,
+            parentTaskDoc,
+            {
+              targetUserId,
+              title: `Context Step Completed - ${approvalTitle} Ready`,
+              message: `The re-initiated context step "${contextStepTitle}" has been completed by ${completerName}. Approval subtask "${approvalTitle}" is now ready for your review and approval (Cycle ${appSt.currentCycle || lastCycle.cycleNumber + 1}).`,
+              priority: NotificationPriority.HIGH,
+              channels: [ChannelType.IN_APP, ChannelType.EMAIL],
+            },
+          );
         }
       }
     }
   } catch (err) {
-    console.error("Error in checkAndNotifyApprovalTaskOnContextStepCompletion:", err);
+    console.error(
+      "Error in checkAndNotifyApprovalTaskOnContextStepCompletion:",
+      err,
+    );
   }
 }
 
@@ -876,15 +927,25 @@ async function syncParentTaskApprovalStates(parentTaskDoc) {
       if (st.isApprovalTask || st.taskType === "approval") {
         if (Array.isArray(st.approvalCycles) && st.approvalCycles.length > 0) {
           const lastCycle = st.approvalCycles[st.approvalCycles.length - 1];
-          if (lastCycle?.actionTaken === "reinitiate_context_step" && (!lastCycle.isResolved || !st.contextStepCompleted)) {
-            let reinitiatedStId = lastCycle.reinitiatedSubtaskId ? lastCycle.reinitiatedSubtaskId.toString() : null;
+          if (
+            lastCycle?.actionTaken === "reinitiate_context_step" &&
+            (!lastCycle.isResolved || !st.contextStepCompleted)
+          ) {
+            let reinitiatedStId = lastCycle.reinitiatedSubtaskId
+              ? lastCycle.reinitiatedSubtaskId.toString()
+              : null;
             let targetSt = null;
 
             if (reinitiatedStId) {
-              targetSt = parentTaskDoc.subtasks.find((s) => (s._id || s.id)?.toString() === reinitiatedStId);
+              targetSt = parentTaskDoc.subtasks.find(
+                (s) => (s._id || s.id)?.toString() === reinitiatedStId,
+              );
             }
             if (!targetSt) {
-              const appIdx = parentTaskDoc.subtasks.findIndex((s) => (s._id || s.id)?.toString() === (st._id || st.id)?.toString());
+              const appIdx = parentTaskDoc.subtasks.findIndex(
+                (s) =>
+                  (s._id || s.id)?.toString() === (st._id || st.id)?.toString(),
+              );
               if (appIdx > 0) {
                 targetSt = parentTaskDoc.subtasks[appIdx - 1];
               }
@@ -903,11 +964,18 @@ async function syncParentTaskApprovalStates(parentTaskDoc) {
                 const stIdStr = (st._id || st.id)?.toString();
                 if (stIdStr) {
                   try {
-                    const Task = (await import("../modals/taskModal.js")).default;
+                    const Task = (await import("../modals/taskModal.js"))
+                      .default;
                     const standaloneDoc = await Task.findById(stIdStr);
                     if (standaloneDoc) {
-                      if (Array.isArray(standaloneDoc.approvalCycles) && standaloneDoc.approvalCycles.length > 0) {
-                        const lc = standaloneDoc.approvalCycles[standaloneDoc.approvalCycles.length - 1];
+                      if (
+                        Array.isArray(standaloneDoc.approvalCycles) &&
+                        standaloneDoc.approvalCycles.length > 0
+                      ) {
+                        const lc =
+                          standaloneDoc.approvalCycles[
+                            standaloneDoc.approvalCycles.length - 1
+                          ];
                         lc.isResolved = true;
                         lc.contextStepCompleted = true;
                       }
@@ -938,10 +1006,8 @@ async function syncParentTaskApprovalStates(parentTaskDoc) {
 
 export const createTask = async (req, res) => {
   try {
-
     const user = req.user;
     const taskData = req.body;
-
 
     // 🔐 ROLE-BASED PERMISSION VALIDATION (Phase I Implementation)
 
@@ -960,7 +1026,6 @@ export const createTask = async (req, res) => {
         message: permissionCheck.message,
       });
     }
-
 
     // ✅ Validate title length
     if (!taskData.title || taskData.title.trim() === "") {
@@ -981,7 +1046,6 @@ export const createTask = async (req, res) => {
     // 🏷️ Multi-tier tag parsing (handles array, JSON string, or single string)
     let parsedTags = [];
     if (taskData.tags) {
-
       if (Array.isArray(taskData.tags)) {
         parsedTags = taskData.tags;
       } else if (typeof taskData.tags === "string") {
@@ -1044,7 +1108,6 @@ export const createTask = async (req, res) => {
     // 👥 Parse contributorIds (handle array, JSON string, or FormData array)
     let parsedContributorIds = [];
     if (taskData.contributorIds) {
-
       if (Array.isArray(taskData.contributorIds)) {
         // Already an array (from FormData or direct array)
         parsedContributorIds = taskData.contributorIds;
@@ -1090,7 +1153,6 @@ export const createTask = async (req, res) => {
       parsedTaskData.collaboratorIds.length > 0 &&
       user.organizationId
     ) {
-
       // Import User model for validation
       const User = (await import("../modals/userModal.js")).User;
 
@@ -1132,7 +1194,6 @@ export const createTask = async (req, res) => {
               error: "CONTRIBUTOR_ORG_MISMATCH",
             });
           }
-
         } catch (validationError) {
           console.error(
             "❌ [CONTRIBUTOR VALIDATION] Error validating contributor:",
@@ -1145,7 +1206,6 @@ export const createTask = async (req, res) => {
           });
         }
       }
-
     }
 
     // 🔄 Recurring Task Contributors Validation (PRD 4.3)
@@ -1156,7 +1216,6 @@ export const createTask = async (req, res) => {
       parsedTaskData.contributorIds.length > 0 &&
       user.organizationId
     ) {
-
       const User = (await import("../modals/userModal.js")).User;
       const assignedToId =
         parsedTaskData.assignedTo?.toString?.() ||
@@ -1214,7 +1273,6 @@ export const createTask = async (req, res) => {
               error: "CONTRIBUTOR_ASSIGNEE_CONFLICT",
             });
           }
-
         } catch (validationError) {
           console.error(
             "❌ [RECURRING CONTRIBUTORS] Error validating contributor:",
@@ -1227,32 +1285,45 @@ export const createTask = async (req, res) => {
           });
         }
       }
-
     }
-
 
     viteConfig;
-    // Handle attachments
+    // Handle attachments through managed storage pipeline
     let attachments = [];
+    let uploadedStoredFileIds = [];
     if (req.files && req.files.length > 0) {
-      attachments = req.files.map((file) => ({
-        originalName: file.originalname,
-        filename: file.filename,
-        path: file.path,
-        size: file.size,
-        mimetype: file.mimetype,
-        url: `/uploads/task-attachments/${file.filename}`,
-        uploadedBy: user.id,
-        uploadedAt: new Date(),
-        version: 1,
-        deleted: false,
-        // Legacy fields for backward compatibility
-        id: Date.now() + Math.random(),
-        name: file.originalname,
-        type: file.mimetype,
-      }));
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: user.id,
+          organizationId: user.organizationId || null,
+          sourceType: FileSourceType.TASK_ATTACHMENT,
+          scope: "tasks",
+          originalLocation: `task:${parsedTaskData.title || "new-task"}`,
+        });
+        uploadedStoredFileIds = uploaded.map((u) => u.storedFile._id);
+        attachments = uploaded.map(({ storedFile }) => ({
+          originalName: storedFile.originalName,
+          filename: storedFile.storedFilename,
+          path: storedFile.storageKey,
+          size: storedFile.sizeBytes,
+          mimetype: storedFile.mimeType,
+          url: `/api/storage/files/${storedFile._id}/download`,
+          storedFileId: storedFile._id,
+          uploadedBy: user.id,
+          uploadedAt: new Date(),
+          version: 1,
+          deleted: false,
+          id: Date.now() + Math.random(),
+          name: storedFile.originalName,
+          type: storedFile.mimeType,
+        }));
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
+      }
     }
-
 
     // Determine the createdByRole - prefer request data, then handle user role array
     let createdByRole = parsedTaskData.createdByRole;
@@ -1273,13 +1344,11 @@ export const createTask = async (req, res) => {
       }
     }
 
-
     // 🏔️ MILESTONE TASK CREATION VALIDATION (Doc Ref: 4.3.1)
     // Uses permission matrix from taskPermissions.js
     if (parsedTaskData.taskType === "milestone") {
       const userRoles = Array.isArray(user.role) ? user.role : [user.role];
       const normalizedRole = userRoles[0] || user.role; // Get the primary role
-
 
       // ✅ Use permission matrix to check if user can create milestones
       if (!canCreateTaskType(normalizedRole, "milestone")) {
@@ -1293,7 +1362,6 @@ export const createTask = async (req, res) => {
         });
       }
 
-
       // 🏔️ Milestone tasks DO NOT support tags - clear them
       parsedTaskData.tags = [];
     }
@@ -1303,7 +1371,6 @@ export const createTask = async (req, res) => {
     if (parsedTaskData.taskType === "approval") {
       const userRoles = Array.isArray(user.role) ? user.role : [user.role];
       const normalizedRole = userRoles[0] || user.role; // Get the primary role
-
 
       // ✅ Use permission matrix to check if user can create approval tasks
       if (!canCreateTaskType(normalizedRole, "approval")) {
@@ -1316,7 +1383,6 @@ export const createTask = async (req, res) => {
             "Access denied: Your role does not have permission to create approval tasks.",
         });
       }
-
     }
 
     // ✅ Dynamic Status Validation (DB is source of truth for organization users)
@@ -1474,7 +1540,6 @@ export const createTask = async (req, res) => {
     // Task type specific fields
     switch (parsedTaskData.taskType) {
       case "recurring": {
-
         // Get user timezone for recurring task calculations
         const recurringUserTimezone = await TimezoneHelper.getUserTimezone(
           user.id,
@@ -1497,7 +1562,6 @@ export const createTask = async (req, res) => {
             errors: validation.errors,
           });
         }
-
 
         // Use sanitized (normalized) pattern
         const sanitizedPattern = validation.sanitized;
@@ -1549,7 +1613,6 @@ export const createTask = async (req, res) => {
           recurringUserTimezone,
         );
 
-
         // Store summary in task metadata for display
         baseTask.recurrenceDescription = recurrenceSummary;
         baseTask.recurrenceExplanation = detailedExplanation;
@@ -1565,7 +1628,6 @@ export const createTask = async (req, res) => {
           sanitizedPattern,
           recurringUserTimezone,
         );
-
 
         // ✅ IMPORTANT: Use frontend-provided dueDate if available, otherwise use calculated
         let finalDueDate = firstOccurrenceDate;
@@ -1599,12 +1661,10 @@ export const createTask = async (req, res) => {
         baseTask.dueDate = finalDueDate;
         baseTask.nextDueDate = finalNextDueDate;
 
-
         // ✅ Debug log - Recurring Task Creation Summary
         break;
       }
       case "milestone": {
-
         baseTask.isMilestone = true;
         baseTask.milestoneType = parsedTaskData.milestoneType || "standalone";
 
@@ -1614,7 +1674,6 @@ export const createTask = async (req, res) => {
           parsedTaskData.linkedTaskIds &&
           parsedTaskData.linkedTaskIds.length > 0
         ) {
-
           // Validate and convert linkedTaskIds to ObjectIds
           const validLinkedTaskIds = [];
           for (const taskId of parsedTaskData.linkedTaskIds) {
@@ -1632,7 +1691,6 @@ export const createTask = async (req, res) => {
               );
             }
           }
-
 
           if (validLinkedTaskIds.length === 0) {
             console.error("❌ [LINKED MILESTONE] No valid linked tasks found");
@@ -1652,14 +1710,12 @@ export const createTask = async (req, res) => {
           }
           baseTask.milestoneData.linkedTaskIds = validLinkedTaskIds;
 
-
           // ✅ Calculate due date from linked tasks (take the highest/latest due date)
           try {
             const linkedTasksData = await Task.find(
               { _id: { $in: validLinkedTaskIds } },
               { dueDate: 1, title: 1 },
             ).lean();
-
 
             if (linkedTasksData && linkedTasksData.length > 0) {
               // Filter tasks with valid due dates and sort by due date (descending)
@@ -1775,6 +1831,13 @@ export const createTask = async (req, res) => {
     // Save task
     const createdTask = await storage.createTask(baseTask);
 
+    if (uploadedStoredFileIds.length > 0 && createdTask?._id) {
+      await linkStoredFilesToEntity(uploadedStoredFileIds, {
+        taskId: createdTask._id,
+        originalLocation: `task:${createdTask.title || createdTask._id}`,
+      });
+    }
+
     // ✅ UPFRONT RECURRENCE GENERATION
     // If this is a new recurring task, generate all future instances immediately based on the pattern
     // Use baseTask.recurrencePattern as it is the sanitized and validated version
@@ -1789,7 +1852,6 @@ export const createTask = async (req, res) => {
       // baseTask.isParentRecurring should be true if it was set
 
       if (baseTask.isParentRecurring) {
-
         try {
           // Use the sanitized pattern from baseTask
           const pattern = baseTask.recurrencePattern;
@@ -1903,7 +1965,6 @@ export const createTask = async (req, res) => {
       createdTask.linkedTasks &&
       createdTask.linkedTasks.length > 0
     ) {
-
       try {
         // Import Task model
         const Task = (await import("../modals/taskModal.js")).default;
@@ -1950,7 +2011,6 @@ export const createTask = async (req, res) => {
         const successCount = results.filter((r) => r.success).length;
         const failCount = results.filter((r) => !r.success).length;
 
-
         if (failCount > 0) {
           console.warn(
             "⚠️  [BIDIRECTIONAL MAPPING] Some linked tasks could not be updated:",
@@ -1970,14 +2030,12 @@ export const createTask = async (req, res) => {
 
     // �🔄 Enhanced Debug: Log created task details with complete analysis
     if (createdTask.isRecurring) {
-
       // Additional validation checks
       if (!createdTask.dueDate && !createdTask.nextDueDate) {
       }
 
       if (!createdTask.recurrencePattern) {
       }
-
     } else {
       // Also log regular tasks for comparison
     }
@@ -2015,15 +2073,12 @@ export const createTask = async (req, res) => {
       taskData.convertedFromQuickTaskId ||
       req.body.quickTaskId;
 
-
     if (quickTaskId) {
       try {
-
         // Find and update the Quick Task
         const quickTask = await QuickTask.findById(quickTaskId);
 
         if (quickTask) {
-
           // Check if already converted
           if (quickTask.convertedToTask?.isConverted) {
           } else {
@@ -2051,16 +2106,15 @@ export const createTask = async (req, res) => {
                 await licenseService.consumeFeature(
                   trackingUserId,
                   "REPORT_QUICK_CONVERSION",
-                  1
+                  1,
                 );
               }
             } catch (consumeErr) {
               console.warn(
                 "⚠️ [QUICK TASK CONVERSION] Failed to track REPORT_QUICK_CONVERSION usage:",
-                consumeErr.message
+                consumeErr.message,
               );
             }
-
           }
         } else {
         }
@@ -2156,7 +2210,6 @@ export const createTask = async (req, res) => {
           }
         }
 
-
         // Use licenseService.consumeFeature for proper usage tracking (USER-LEVEL)
         const consumeResult = await licenseService.consumeFeature(
           userId,
@@ -2235,7 +2288,6 @@ export const getTeamTasks = async (req, res) => {
       subordinateId, // Optional: filter by specific subordinate
     } = req.query;
 
-
     // Verify user is a manager
     const userRoles = Array.isArray(user.role) ? user.role : [user.role];
     const isManager = userRoles.includes("manager");
@@ -2252,7 +2304,10 @@ export const getTeamTasks = async (req, res) => {
     }
 
     // Get subordinates for team tasks
-    const subordinateIdStrs = await getManagerSubordinateIds(user.id, user.organizationId);
+    const subordinateIdStrs = await getManagerSubordinateIds(
+      user.id,
+      user.organizationId,
+    );
 
     // Build filter for team tasks
     const filter = {
@@ -2277,7 +2332,6 @@ export const getTeamTasks = async (req, res) => {
       ];
     }
 
-
     // Get team tasks using storage layer
     const tasks = await storage.getTasksByFilter(filter, {
       page: parseInt(page),
@@ -2288,7 +2342,12 @@ export const getTeamTasks = async (req, res) => {
     if (Array.isArray(tasks)) {
       tasks.forEach((t) => {
         if (Array.isArray(t.subtasks)) {
-          t.subtasks = filterVisibleSubtasks(t.subtasks, user, subordinateIdStrs, userRoles);
+          t.subtasks = filterVisibleSubtasks(
+            t.subtasks,
+            user,
+            subordinateIdStrs,
+            userRoles,
+          );
         }
       });
     }
@@ -2298,7 +2357,6 @@ export const getTeamTasks = async (req, res) => {
     const totalPages = Math.ceil(totalTasks / parseInt(limit));
     const hasNext = parseInt(page) < totalPages;
     const hasPrev = parseInt(page) > 1;
-
 
     res.json({
       success: true,
@@ -2331,7 +2389,6 @@ export const createSubtask = async (req, res) => {
     const user = req.user;
     const { parentTaskId } = req.params;
     const taskData = req.body;
-
 
     // ✅ Validate subtask title length
     if (!taskData.title || taskData.title.trim() === "") {
@@ -2429,7 +2486,9 @@ export const createSubtask = async (req, res) => {
         Array.isArray(parentTask.collaborators) &&
         parentTask.collaborators.some((collab) => {
           const collabId =
-            collab?._id?.toString() || collab?.id?.toString() || collab?.toString();
+            collab?._id?.toString() ||
+            collab?.id?.toString() ||
+            collab?.toString();
           return collabId === userId;
         });
 
@@ -2589,7 +2648,6 @@ export const createSubtask = async (req, res) => {
     const isOwnTask = parentTaskCreatedById === userId;
     const isAssignedToSelf = parentTaskAssignedToId === userId;
 
-
     // 🔹 Admin/Manager always have permission
     if (isTasksetuAdmin || isOrgAdmin) {
       hasPermission = true;
@@ -2613,12 +2671,10 @@ export const createSubtask = async (req, res) => {
       const isRegularOrRecurring =
         parentTaskType === "regular" || parentTaskType === "recurring";
 
-
       if (isRegularOrRecurring) {
         hasPermission = true;
       }
     }
-
 
     if (!hasPermission) {
       return res.status(403).json({
@@ -2698,25 +2754,42 @@ export const createSubtask = async (req, res) => {
       }
     }
 
-    // 🔹 Handle attachments (unchanged)
+    // 🔹 Handle attachments through managed storage pipeline
     let attachments = [];
+    let uploadedSubtaskFileIds = [];
     if (req.files?.length > 0) {
-      attachments = req.files.map((file) => ({
-        originalName: file.originalname,
-        filename: file.filename,
-        path: file.path,
-        size: file.size,
-        mimetype: file.mimetype,
-        url: `/uploads/task-attachments/${file.filename}`,
-        uploadedBy: user.id,
-        uploadedAt: new Date(),
-        version: 1,
-        deleted: false,
-        // Legacy fields for backward compatibility
-        id: Date.now() + Math.random(),
-        name: file.originalname,
-        type: file.mimetype,
-      }));
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: user.id,
+          organizationId: parentTask.organization || user.organizationId || null,
+          taskId: parentTaskId,
+          sourceType: FileSourceType.TASK_ATTACHMENT,
+          scope: "tasks",
+          originalLocation: `subtask:${parsedTaskData.title || "new-subtask"}`,
+        });
+        uploadedSubtaskFileIds = uploaded.map((u) => u.storedFile._id);
+        attachments = uploaded.map(({ storedFile }) => ({
+          originalName: storedFile.originalName,
+          filename: storedFile.storedFilename,
+          path: storedFile.storageKey,
+          size: storedFile.sizeBytes,
+          mimetype: storedFile.mimeType,
+          url: `/api/storage/files/${storedFile._id}/download`,
+          storedFileId: storedFile._id,
+          uploadedBy: user.id,
+          uploadedAt: new Date(),
+          version: 1,
+          deleted: false,
+          id: Date.now() + Math.random(),
+          name: storedFile.originalName,
+          type: storedFile.mimeType,
+        }));
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
+      }
     }
 
     // 🔹 Determine createdByRole (unchanged)
@@ -2866,9 +2939,7 @@ export const createSubtask = async (req, res) => {
 
         const formattedIds = parsedLinkedTaskIds.map((id) => {
           const idStr =
-            typeof id === "object"
-              ? id._id || id.id || String(id)
-              : String(id);
+            typeof id === "object" ? id._id || id.id || String(id) : String(id);
           return mongoose.Types.ObjectId.isValid(idStr)
             ? new mongoose.Types.ObjectId(idStr)
             : idStr;
@@ -2884,9 +2955,7 @@ export const createSubtask = async (req, res) => {
         } else {
           // Fallback: retain passed IDs directly so API contract matches createTask
           validLinkedTaskIds = parsedLinkedTaskIds.map((id) =>
-            typeof id === "object"
-              ? id._id || id.id || String(id)
-              : String(id),
+            typeof id === "object" ? id._id || id.id || String(id) : String(id),
           );
         }
       } catch (err) {
@@ -2923,13 +2992,18 @@ export const createSubtask = async (req, res) => {
     if (subtaskType === "email" || parsedTaskData.taskType === "email") {
       let cfg = parsedTaskData.emailConfig;
       if (typeof cfg === "string") {
-        try { cfg = JSON.parse(cfg); } catch(e) {}
+        try {
+          cfg = JSON.parse(cfg);
+        } catch (e) {}
       }
-      const validRecs = (cfg?.recipients || []).filter((r) => r && r.email && r.email.trim() !== "");
+      const validRecs = (cfg?.recipients || []).filter(
+        (r) => r && r.email && r.email.trim() !== "",
+      );
       if (!cfg || validRecs.length === 0) {
         return res.status(400).json({
           success: false,
-          message: "At least one recipient with a valid email address is required for Email Tasks.",
+          message:
+            "At least one recipient with a valid email address is required for Email Tasks.",
         });
       }
       if (!cfg.body || !cfg.body.trim()) {
@@ -2996,22 +3070,39 @@ export const createSubtask = async (req, res) => {
         parsedTaskData.linkedToMilestone || parsedTaskData.linkedTaskId,
       milestoneUnit: parsedTaskData.milestoneUnit,
       milestoneTarget: parsedTaskData.milestoneTarget,
-      approvers: (parsedTaskData.approverIds || []).map((id) => (id === "self" ? user.id : id)),
+      approvers: (parsedTaskData.approverIds || []).map((id) =>
+        id === "self" ? user.id : id,
+      ),
       approvalMode: parsedTaskData.approvalMode || "any",
       approvalStatus: parsedTaskData.approvalStatus
         ? String(parsedTaskData.approvalStatus).toLowerCase()
-        : (subtaskType === "approval" || parsedTaskData.isApprovalTask === true ? "pending" : undefined),
+        : subtaskType === "approval" || parsedTaskData.isApprovalTask === true
+          ? "pending"
+          : undefined,
       // ─── Workflow Engine Fields ──────────────────────────────────────────
       workflowType: parsedTaskData.workflowType || null,
-      sequence: parsedTaskData.sequence !== undefined ? Number(parsedTaskData.sequence) : 0,
+      sequence:
+        parsedTaskData.sequence !== undefined
+          ? Number(parsedTaskData.sequence)
+          : 0,
       linkedTaskId: parsedTaskData.linkedTaskId || null,
       contextTaskId: parsedTaskData.contextTaskId || null,
-      autoInitiate: parsedTaskData.autoInitiate !== undefined ? Boolean(parsedTaskData.autoInitiate) : false,
-      configuration: (function() {
-        let cfg = { autoInitiate: false, autoComplete: false, autoCompleteAfterDays: null, parentCancellationMode: "ignore_rejection" };
+      autoInitiate:
+        parsedTaskData.autoInitiate !== undefined
+          ? Boolean(parsedTaskData.autoInitiate)
+          : false,
+      configuration: (function () {
+        let cfg = {
+          autoInitiate: false,
+          autoComplete: false,
+          autoCompleteAfterDays: null,
+          parentCancellationMode: "ignore_rejection",
+        };
         if (parsedTaskData.configuration) {
           if (typeof parsedTaskData.configuration === "string") {
-            try { cfg = { ...cfg, ...JSON.parse(parsedTaskData.configuration) }; } catch(e) {}
+            try {
+              cfg = { ...cfg, ...JSON.parse(parsedTaskData.configuration) };
+            } catch (e) {}
           } else if (typeof parsedTaskData.configuration === "object") {
             cfg = { ...cfg, ...parsedTaskData.configuration };
           }
@@ -3021,11 +3112,13 @@ export const createSubtask = async (req, res) => {
         }
         return cfg;
       })(),
-      emailConfig: (function() {
+      emailConfig: (function () {
         if (!parsedTaskData.emailConfig) return null;
         let cfg = parsedTaskData.emailConfig;
         if (typeof cfg === "string") {
-          try { cfg = JSON.parse(cfg); } catch(e) {}
+          try {
+            cfg = JSON.parse(cfg);
+          } catch (e) {}
         }
         if (cfg && typeof cfg === "object") {
           if (!cfg.attachedFormId || cfg.attachedFormId === "") {
@@ -3034,15 +3127,18 @@ export const createSubtask = async (req, res) => {
           if (Array.isArray(cfg.recipients)) {
             cfg.recipients = cfg.recipients.map((r) => ({
               ...r,
-              formId: (!r.formId || r.formId === "") ? null : r.formId,
-              previousTaskId: (!r.previousTaskId || r.previousTaskId === "") ? null : r.previousTaskId,
+              formId: !r.formId || r.formId === "" ? null : r.formId,
+              previousTaskId:
+                !r.previousTaskId || r.previousTaskId === ""
+                  ? null
+                  : r.previousTaskId,
               source: r.source || "manual",
             }));
           }
           if (Array.isArray(cfg.variables)) {
             cfg.variables = cfg.variables.map((v) => ({
               ...v,
-              formId: (!v.formId || v.formId === "") ? null : v.formId,
+              formId: !v.formId || v.formId === "" ? null : v.formId,
             }));
           }
         }
@@ -3060,18 +3156,29 @@ export const createSubtask = async (req, res) => {
 
     const createdSubtask = await storage.createTask(subtaskData);
 
+    if (uploadedSubtaskFileIds.length > 0 && createdSubtask?._id) {
+      await linkStoredFilesToEntity(uploadedSubtaskFileIds, {
+        taskId: createdSubtask._id,
+        originalLocation: `subtask:${createdSubtask.title || createdSubtask._id}`,
+      });
+    }
+
     // 📧 Trigger email send if this is an Email Task with recipients
     if (
       subtaskType === "email" &&
       createdSubtask.emailConfig?.recipients?.length > 0
     ) {
       try {
-        const { EmailTaskService } = await import("../workflow/EmailTaskService.js");
+        const { EmailTaskService } =
+          await import("../workflow/EmailTaskService.js");
         EmailTaskService.sendEmailTask(createdSubtask).catch((err) =>
           console.error("❌ [taskController] Email subtask send failed:", err),
         );
       } catch (emailErr) {
-        console.error("❌ [taskController] Failed to load EmailTaskService:", emailErr);
+        console.error(
+          "❌ [taskController] Failed to load EmailTaskService:",
+          emailErr,
+        );
       }
     }
 
@@ -3080,7 +3187,7 @@ export const createSubtask = async (req, res) => {
       const TaskModel = (await import("../modals/taskModal.js")).default;
       await TaskModel.updateMany(
         { _id: { $in: validLinkedTaskIds } },
-        { $set: { linkedToMilestone: createdSubtask._id } }
+        { $set: { linkedToMilestone: createdSubtask._id } },
       );
     }
     await recalcUserTaskCounters(createdSubtask?.assignedTo);
@@ -3213,11 +3320,18 @@ export const createSubtask = async (req, res) => {
       const userId = req.featureUsage?.user_id || req.user?.id || req.user?._id;
       let featureCodeToConsume;
 
-      if (subtaskType === "email" || (parsedTaskData.emailConfig && Object.keys(parsedTaskData.emailConfig).length > 0)) {
+      if (
+        subtaskType === "email" ||
+        (parsedTaskData.emailConfig &&
+          Object.keys(parsedTaskData.emailConfig).length > 0)
+      ) {
         featureCodeToConsume = "SUBTASK_EMAIL";
       } else if (subtaskType === "milestone" || isMilestoneSubtask) {
         featureCodeToConsume = "SUBTASK_MILESTONE";
-      } else if (subtaskType === "approval" || parsedTaskData.isApprovalTask === true) {
+      } else if (
+        subtaskType === "approval" ||
+        parsedTaskData.isApprovalTask === true
+      ) {
         featureCodeToConsume = "SUBTASK_APPROVAL";
       } else {
         featureCodeToConsume = "TASK_SUB";
@@ -3290,7 +3404,8 @@ export const getSubtasks = async (req, res) => {
       roles.includes("company-admin") ||
       roles.includes("admin");
     const isIndividualUser =
-      roles.includes("individual") || (!parentTask.organization && !user.organizationId);
+      roles.includes("individual") ||
+      (!parentTask.organization && !user.organizationId);
 
     const taskOrgId = getTaskOrganizationId(parentTask.organization);
     const userOrgId = user.organizationId?.toString() || user.organizationId;
@@ -3325,7 +3440,9 @@ export const getSubtasks = async (req, res) => {
         Array.isArray(parentTask.collaborators) &&
         parentTask.collaborators.some((collab) => {
           const collabId =
-            collab?._id?.toString() || collab?.id?.toString() || collab?.toString();
+            collab?._id?.toString() ||
+            collab?.id?.toString() ||
+            collab?.toString();
           return collabId === userId;
         });
       const isStakeholder =
@@ -3337,7 +3454,8 @@ export const getSubtasks = async (req, res) => {
       const isApprover =
         Array.isArray(parentTask.approvers) &&
         parentTask.approvers.some((ap) => {
-          const apId = ap?._id?.toString() || ap?.id?.toString() || ap?.toString();
+          const apId =
+            ap?._id?.toString() || ap?.id?.toString() || ap?.toString();
           return apId === userId;
         });
 
@@ -3359,10 +3477,15 @@ export const getSubtasks = async (req, res) => {
       }
     }
 
-    const userRoles = Array.isArray(user.role) ? user.role : [user.role || "employee"];
+    const userRoles = Array.isArray(user.role)
+      ? user.role
+      : [user.role || "employee"];
     let subordinateIds = [];
     if (userRoles.includes("manager")) {
-      subordinateIds = await getManagerSubordinateIds(user.id, user.organizationId);
+      subordinateIds = await getManagerSubordinateIds(
+        user.id,
+        user.organizationId,
+      );
     }
 
     // Build filter for subtasks
@@ -3394,14 +3517,17 @@ export const getSubtasks = async (req, res) => {
       allSubtasks,
       user,
       subordinateIds,
-      userRoles
+      userRoles,
     );
 
     // Apply pagination on visible subtasks
     const totalSubtasks = visibleSubtasks.length;
     const totalPages = Math.ceil(totalSubtasks / parseInt(limit)) || 1;
     const startIndex = (parseInt(page) - 1) * parseInt(limit);
-    const paginatedSubtasks = visibleSubtasks.slice(startIndex, startIndex + parseInt(limit));
+    const paginatedSubtasks = visibleSubtasks.slice(
+      startIndex,
+      startIndex + parseInt(limit),
+    );
     const hasNext = parseInt(page) < totalPages;
     const hasPrev = parseInt(page) > 1;
 
@@ -3505,7 +3631,6 @@ export const updateSubtask = async (req, res) => {
     const subtaskParentIdStr = normalizeId(subtask?.parentTaskId);
     const parentTaskIdStr = normalizeId(parentTaskId);
 
-
     if (
       !subtask ||
       !subtask.isSubtask ||
@@ -3549,7 +3674,6 @@ export const updateSubtask = async (req, res) => {
     const isParentAssignee = parentTaskAssignedToId === userId;
     const isParentOwner = parentTaskCreatedById === userId;
 
-
     let hasUpdatePermission = false;
 
     // Admin/Manager always have permission
@@ -3567,7 +3691,6 @@ export const updateSubtask = async (req, res) => {
         isOwnSubtask || isAssignedToSelf || isParentAssignee;
     }
 
-
     if (!hasUpdatePermission) {
       return res.status(403).json({
         success: false,
@@ -3577,9 +3700,14 @@ export const updateSubtask = async (req, res) => {
     }
 
     // 🔒 TITLE LOCK & ASSIGNEE PERMISSION CHECK FOR SUBTASK TITLE EDITS
-    if (updates.title !== undefined && updates.title.trim() !== (subtask.title || "").trim()) {
+    if (
+      updates.title !== undefined &&
+      updates.title.trim() !== (subtask.title || "").trim()
+    ) {
       const subStatusStr = String(subtask.status || "").toUpperCase();
-      const subAppStatusStr = String(subtask.approvalStatus || "").toUpperCase();
+      const subAppStatusStr = String(
+        subtask.approvalStatus || "",
+      ).toUpperCase();
       const parentStatusStr = String(parentTask.status || "").toUpperCase();
       const lockedStatuses = [
         "CANCELLED",
@@ -3606,7 +3734,8 @@ export const updateSubtask = async (req, res) => {
       if (!isAssignedToSelf && !isAdmin) {
         return res.status(403).json({
           success: false,
-          message: "Access denied: Only the assigned user can edit the subtask title.",
+          message:
+            "Access denied: Only the assigned user can edit the subtask title.",
         });
       }
     }
@@ -3615,9 +3744,19 @@ export const updateSubtask = async (req, res) => {
     const prevAssignee = subtask.assignedTo?.toString();
 
     // ❌ LINKED TASK DEPENDENCY VALIDATION: Prevent status change if prerequisite linked task is not completed or cancelled
-    if (subtask.linkedTaskId && updates.status && String(updates.status).trim().toUpperCase() !== String(subtask.status || "").trim().toUpperCase()) {
+    if (
+      subtask.linkedTaskId &&
+      updates.status &&
+      String(updates.status).trim().toUpperCase() !==
+        String(subtask.status || "")
+          .trim()
+          .toUpperCase()
+    ) {
       try {
-        await LinkedTaskService.validateLinkedTaskCompletion(subtask, updates.status);
+        await LinkedTaskService.validateLinkedTaskCompletion(
+          subtask,
+          updates.status,
+        );
       } catch (depErr) {
         return res.status(400).json({
           success: false,
@@ -3679,24 +3818,38 @@ export const updateSubtask = async (req, res) => {
         ? subtask.attachments.filter((att) => att && !att.deleted)
         : [];
 
-      // Process new uploaded files
-      const newAttachments = req.files.map((file) => ({
-        originalName: file.originalname,
-        filename: file.filename,
-        path: file.path,
-        size: file.size,
-        mimetype: file.mimetype,
-        url: `/uploads/task-attachments/${file.filename}`,
-        uploadedBy: user.id,
-        uploadedAt: new Date(),
-        version: 1,
-        deleted: false,
-        // Legacy fields for backward compatibility
-        id: Date.now() + Math.random(),
-        name: file.originalname,
-        type: file.mimetype,
-      }));
-
+      let newAttachments = [];
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: user.id,
+          organizationId: subtask.organization || user.organizationId || null,
+          taskId: subtaskId,
+          sourceType: FileSourceType.TASK_ATTACHMENT,
+          scope: "tasks",
+          originalLocation: `subtask:${subtask.title || subtaskId}`,
+        });
+        newAttachments = uploaded.map(({ storedFile }) => ({
+          originalName: storedFile.originalName,
+          filename: storedFile.storedFilename,
+          path: storedFile.storageKey,
+          size: storedFile.sizeBytes,
+          mimetype: storedFile.mimeType,
+          url: `/api/storage/files/${storedFile._id}/download`,
+          storedFileId: storedFile._id,
+          uploadedBy: user.id,
+          uploadedAt: new Date(),
+          version: 1,
+          deleted: false,
+          id: Date.now() + Math.random(),
+          name: storedFile.originalName,
+          type: storedFile.mimeType,
+        }));
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
+      }
 
       // If existingAttachments are provided in update body, parse them
       let attachmentsToKeep = existingAttachments;
@@ -3712,7 +3865,6 @@ export const updateSubtask = async (req, res) => {
             urlsToKeep.includes(att.name) ||
             urlsToKeep.includes(att.originalName),
         );
-
       }
 
       // Merge existing (kept) with new attachments
@@ -3734,7 +3886,6 @@ export const updateSubtask = async (req, res) => {
           urlsToKeep.includes(att.originalName),
       );
 
-
       updateData.attachments = attachmentsToKeep;
     }
 
@@ -3749,13 +3900,20 @@ export const updateSubtask = async (req, res) => {
     );
 
     // 🔗 Trigger Linked Task Engine auto-initiate & Approval Notification if completed
-    if (["DONE", "COMPLETED"].includes(String(updatedSubtask?.status || "").toUpperCase())) {
+    if (
+      ["DONE", "COMPLETED"].includes(
+        String(updatedSubtask?.status || "").toUpperCase(),
+      )
+    ) {
       await LinkedTaskService.onTaskCompleted(subtaskId).catch((err) =>
-        console.error("❌ Auto-initiate failed in updateSubtask:", err.message)
+        console.error("❌ Auto-initiate failed in updateSubtask:", err.message),
       );
       const fullSubtaskDoc = await storage.getTaskById(subtaskId);
       if (fullSubtaskDoc) {
-        await checkAndNotifyApprovalTaskOnContextStepCompletion(fullSubtaskDoc, user);
+        await checkAndNotifyApprovalTaskOnContextStepCompletion(
+          fullSubtaskDoc,
+          user,
+        );
       }
     }
 
@@ -3764,25 +3922,45 @@ export const updateSubtask = async (req, res) => {
     if (["IN_PROGRESS", "INPROGRESS"].includes(normSubStatus)) {
       try {
         const fullSubtask = await storage.getTaskById(subtaskId);
-        if (fullSubtask && (fullSubtask.taskType === "email" || fullSubtask.subtaskType === "email")) {
-          const { EmailTaskService } = await import("../workflow/EmailTaskService.js");
+        if (
+          fullSubtask &&
+          (fullSubtask.taskType === "email" ||
+            fullSubtask.subtaskType === "email")
+        ) {
+          const { EmailTaskService } =
+            await import("../workflow/EmailTaskService.js");
           EmailTaskService.sendEmailTask(fullSubtask).catch((err) =>
-            console.error("❌ Email subtask send failed in updateSubtask:", err)
+            console.error(
+              "❌ Email subtask send failed in updateSubtask:",
+              err,
+            ),
           );
         }
-        if (fullSubtask && (fullSubtask.taskType === "approval" || fullSubtask.subtaskType === "approval")) {
-          const EnhancedNotificationHelper = (await import("../services/enhancedNotificationHelper.js")).default;
+        if (
+          fullSubtask &&
+          (fullSubtask.taskType === "approval" ||
+            fullSubtask.subtaskType === "approval")
+        ) {
+          const EnhancedNotificationHelper = (
+            await import("../services/enhancedNotificationHelper.js")
+          ).default;
           EnhancedNotificationHelper.notifyTaskCreation(fullSubtask, {
             taskType: "approval",
             createdBy: fullSubtask.createdBy,
             collaborators: fullSubtask.collaborators || [],
             approvers: fullSubtask.approvers || [],
           }).catch((aErr) =>
-            console.error("❌ Approval subtask notify failed in updateSubtask:", aErr)
+            console.error(
+              "❌ Approval subtask notify failed in updateSubtask:",
+              aErr,
+            ),
           );
         }
       } catch (subNotifErr) {
-        console.error("❌ Failed to trigger subtask notifications in updateSubtask:", subNotifErr);
+        console.error(
+          "❌ Failed to trigger subtask notifications in updateSubtask:",
+          subNotifErr,
+        );
       }
     }
 
@@ -3917,7 +4095,6 @@ export const deleteSubtask = async (req, res) => {
     const { parentTaskId, subtaskId } = req.params;
     const user = req.user;
 
-
     // Validate parent task exists and user has access
     const parentTask = await storage.getTaskById(parentTaskId);
     if (!parentTask) {
@@ -3926,7 +4103,6 @@ export const deleteSubtask = async (req, res) => {
         message: "Parent task not found",
       });
     }
-
 
     // Check basic organization permissions (for org users only)
     if (parentTask.organization && user.organizationId) {
@@ -4024,45 +4200,14 @@ export const deleteSubtask = async (req, res) => {
       });
     }
 
-
     // Keep assignee for counter recalculation
     const assignee = subtask?.assignedTo;
 
-    // Soft delete subtask
-    const updateResult = await storage.updateTask(
-      subtaskId,
-      {
-        isDeleted: true,
-        deletedBy: user.id,
-        deletedAt: new Date(),
-        updatedAt: new Date(),
-      },
-      user.id,
-    );
+    // Permanently delete subtask
+    await storage.deleteSubtask(subtaskId, user.id);
 
     // 🔄 Recalculate parent task status & progress
     await recalculateParentTaskStatusAndProgress(parentTaskId, user.id);
-
-    // Activity feed: "Subtask deleted by {User} on {Date}"
-    try {
-      await ActivityHelper.logActivity({
-        activityType: ActivityHelper.ACTIVITY_TYPES.SUBTASK_DELETED,
-        user: user.id,
-        organization: subtask.organization || null,
-        relatedId: parentTaskId,
-        relatedType: "task",
-        data: {
-          taskTitle: subtask.title,
-          subtaskId: subtaskId,
-          parentTaskId: parentTaskId,
-          deletedBy: user.email || user.name || user.id,
-          deletedAt: new Date().toISOString(),
-        },
-      });
-    } catch (actErr) {
-      console.error("Failed to log subtask delete activity:", actErr);
-    }
-
 
     // Recalculate counters for subtask assignee after delete
     await recalcUserTaskCounters(assignee);
@@ -4074,7 +4219,6 @@ export const deleteSubtask = async (req, res) => {
       isSubtask: true,
       isDeleted: false,
     });
-
 
     if (remainingSubtasks.length === 0) {
       // No more subtasks, revert parent to OPEN
@@ -4187,8 +4331,7 @@ export const addSubtaskComment = async (req, res) => {
     if (typeof mentions === "string") {
       try {
         mentions = JSON.parse(mentions);
-      } catch (e) {
-      }
+      } catch (e) {}
     }
 
     // Handle both 'content' and 'comment' fields for compatibility
@@ -4240,24 +4383,36 @@ export const addSubtaskComment = async (req, res) => {
           return null;
         })
         .filter(Boolean); // Remove any null/undefined values
-
     }
 
     // Handle file attachments if present
     const attachments = [];
     if (req.files && req.files.length > 0) {
-      for (const file of req.files) {
-        attachments.push({
-          id:
-            new Date().getTime().toString() +
-            "-" +
-            Math.random().toString(36).substr(2, 9),
-          name: file.originalname,
-          filename: file.filename,
-          size: file.size,
-          type: file.mimetype,
-          url: `/uploads/task-attachments/${file.filename}`,
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: user.id,
+          organizationId: user.organizationId || null,
+          taskId: subtaskId,
+          sourceType: FileSourceType.TASK_COMMENT,
+          scope: "tasks",
+          originalLocation: `subtask-comment:${subtaskId}`,
         });
+        for (const { storedFile } of uploaded) {
+          attachments.push({
+            id: storedFile._id.toString(),
+            storedFileId: storedFile._id,
+            name: storedFile.originalName,
+            filename: storedFile.storedFilename,
+            size: storedFile.sizeBytes,
+            type: storedFile.mimeType,
+            url: `/api/storage/files/${storedFile._id}/download`,
+          });
+        }
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
       }
     }
 
@@ -4276,14 +4431,12 @@ export const addSubtaskComment = async (req, res) => {
       isEdited: false,
     };
 
-
     // Add comment to subtask using $push (avoids population issues)
     await Task.findByIdAndUpdate(
       subtaskId,
       { $push: { comments: newComment } },
       { new: true },
     );
-
 
     // 🎯 Track Activity - Subtask Comment Added (tracked on parent task)
     try {
@@ -4352,7 +4505,6 @@ export const addSubtaskComment = async (req, res) => {
       isEdited: newComment.isEdited,
     };
 
-
     // 🔔 Create notification for subtask comment with enhanced logging
     try {
       const plainTextComment = stripHtml(commentContent);
@@ -4419,7 +4571,6 @@ export const getSubtaskComments = async (req, res) => {
     const { page = 1, limit = 20 } = req.query;
     const user = req.user;
 
-
     // Get parent task to check permissions
     const parentTask = await storage.getTaskById(parentTaskId);
     if (!parentTask) {
@@ -4469,7 +4620,6 @@ export const getSubtaskComments = async (req, res) => {
     }
 
     const comments = populatedSubtask?.comments || subtask.comments || [];
-
 
     // Process comments to format mentions and nest replies
     const processedComments = comments.map((comment) => {
@@ -4541,7 +4691,6 @@ export const getSubtaskComments = async (req, res) => {
     const topLevelComments = processedComments.filter((c) => !c.parentId);
     const repliesMap = {};
 
-
     // Group replies by parentId (ensure both are strings for comparison)
     processedComments.forEach((comment) => {
       if (comment.parentId) {
@@ -4553,19 +4702,16 @@ export const getSubtaskComments = async (req, res) => {
       }
     });
 
-
     // Attach replies to their parent comments (ensure _id is string for lookup)
     const commentsWithReplies = topLevelComments.map((comment) => {
       const commentIdStr = comment._id.toString();
       const replies = repliesMap[commentIdStr] || [];
-
 
       return {
         ...comment,
         replies: replies,
       };
     });
-
 
     // Apply pagination to TOP-LEVEL comments only
     const startIndex = (page - 1) * limit;
@@ -4877,10 +5023,8 @@ export const replyToSubtaskComment = async (req, res) => {
     if (typeof mentions === "string") {
       try {
         mentions = JSON.parse(mentions);
-      } catch (e) {
-      }
+      } catch (e) {}
     }
-
 
     // Validate input
     if (!content || content.trim() === "") {
@@ -4944,7 +5088,6 @@ export const replyToSubtaskComment = async (req, res) => {
           return null;
         })
         .filter(Boolean);
-
     }
 
     // Create reply object for MongoDB - use ObjectId for author and mentions
@@ -4953,18 +5096,32 @@ export const replyToSubtaskComment = async (req, res) => {
     // Handle file attachments if present
     const attachments = [];
     if (req.files && req.files.length > 0) {
-      for (const file of req.files) {
-        attachments.push({
-          id:
-            new Date().getTime().toString() +
-            "-" +
-            Math.random().toString(36).substr(2, 9),
-          name: file.originalname,
-          filename: file.filename,
-          size: file.size,
-          type: file.mimetype,
-          url: `/uploads/task-attachments/${file.filename}`,
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: user.id,
+          organizationId: user.organizationId || null,
+          taskId: subtaskId,
+          commentId: replyId,
+          sourceType: FileSourceType.TASK_COMMENT,
+          scope: "tasks",
+          originalLocation: `subtask-comment-reply:${subtaskId}`,
         });
+        for (const { storedFile } of uploaded) {
+          attachments.push({
+            id: storedFile._id.toString(),
+            storedFileId: storedFile._id,
+            name: storedFile.originalName,
+            filename: storedFile.storedFilename,
+            size: storedFile.sizeBytes,
+            type: storedFile.mimeType,
+            url: `/api/storage/files/${storedFile._id}/download`,
+          });
+        }
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
       }
     }
 
@@ -4979,7 +5136,6 @@ export const replyToSubtaskComment = async (req, res) => {
       updatedAt: new Date(),
       isEdited: false,
     };
-
 
     // Add reply to subtask using $push
     try {
@@ -5403,7 +5559,6 @@ export const replyToSubtaskComment = async (req, res) => {
 // };
 
 export const addTaskComment = async (req, res) => {
-
   try {
     const { taskId } = req.params;
     let { content, comment, mentions, parentId } = req.body;
@@ -5413,8 +5568,7 @@ export const addTaskComment = async (req, res) => {
     if (typeof mentions === "string") {
       try {
         mentions = JSON.parse(mentions);
-      } catch (e) {
-      }
+      } catch (e) {}
     }
 
     const commentContent = content || comment;
@@ -5457,18 +5611,31 @@ export const addTaskComment = async (req, res) => {
     // Handle file attachments if present
     const attachments = [];
     if (req.files && req.files.length > 0) {
-      for (const file of req.files) {
-        attachments.push({
-          id:
-            new Date().getTime().toString() +
-            "-" +
-            Math.random().toString(36).substr(2, 9),
-          name: file.originalname,
-          filename: file.filename,
-          size: file.size,
-          type: file.mimetype,
-          url: `/uploads/task-attachments/${file.filename}`,
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: authorIdString,
+          organizationId: user.organizationId || null,
+          taskId,
+          sourceType: FileSourceType.TASK_COMMENT,
+          scope: "tasks",
+          originalLocation: `task-comment:${taskId}`,
         });
+        for (const { storedFile } of uploaded) {
+          attachments.push({
+            id: storedFile._id.toString(),
+            storedFileId: storedFile._id,
+            name: storedFile.originalName,
+            filename: storedFile.storedFilename,
+            size: storedFile.sizeBytes,
+            type: storedFile.mimeType,
+            url: `/api/storage/files/${storedFile._id}/download`,
+          });
+        }
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
       }
     } else {
     }
@@ -5485,7 +5652,6 @@ export const addTaskComment = async (req, res) => {
       isEdited: false,
     };
 
-
     // ✅ Alternative approach: Get task, add comment, and save
 
     // Add debug info about attachments specifically
@@ -5500,7 +5666,6 @@ export const addTaskComment = async (req, res) => {
     taskToUpdate.comments.push(newComment);
     const savedTask = await taskToUpdate.save({ validateBeforeSave: false });
 
-
     // Verify the comment was saved with attachments - use lean query for accurate check
     const taskAfterSave = await Task.findById(taskId).select("comments").lean();
     const savedComment = taskAfterSave?.comments?.find(
@@ -5513,7 +5678,6 @@ export const addTaskComment = async (req, res) => {
       (!savedComment.attachments || savedComment.attachments.length === 0) &&
       attachments.length > 0
     ) {
-
       await Task.findOneAndUpdate(
         { _id: taskId, "comments._id": newComment._id },
         {
@@ -5524,7 +5688,6 @@ export const addTaskComment = async (req, res) => {
         },
         { new: true, strict: false },
       );
-
 
       // Re-verify after the fix
       const taskAfterFix = await Task.findById(taskId)
@@ -5686,13 +5849,9 @@ function isUserMentionedInTask(userId, task) {
 // FOR COMPANY USERS: Collaborators, Contributors, and Mentioned users can view/comment
 // FOR INDIVIDUAL USERS: Only own tasks or when tagged as collaborator
 function checkCommentPermission(user, task) {
-
-
-
   // Handle user role - it might be an array, use first role or check if user has role
   const userRole = Array.isArray(user.role) ? user.role[0] : user.role;
   const userRoles = Array.isArray(user.role) ? user.role : [user.role];
-
 
   // Tasksetu Admin (platform level)
   if (
@@ -5711,10 +5870,8 @@ function checkCommentPermission(user, task) {
     return true;
   }
 
-
   // Extract user ID for comparison
   const userId = user.id?.toString() || user._id?.toString();
-
 
   // Check if user is task assignee or creator
   // Handle both string IDs and populated objects
@@ -5733,7 +5890,6 @@ function checkCommentPermission(user, task) {
   const isTaskAssignee = taskAssignedToId === userId;
   const isTaskCreator = taskCreatedById === userId;
 
-
   // Check if user is tagged as collaborator
   // Note: The task model only has 'collaborators' field, not 'contributors'
 
@@ -5744,7 +5900,6 @@ function checkCommentPermission(user, task) {
       return collaboratorId === userId;
     });
 
-
   // For backward compatibility, also check contributors field if it exists
 
   const isTaggedContributor =
@@ -5753,7 +5908,6 @@ function checkCommentPermission(user, task) {
       const contributorId = getIdFromField(c);
       return contributorId === userId;
     });
-
 
   // Check if user is designated as an approver for this task
   const isApprover = (task.approvers || []).some((approver) => {
@@ -5769,7 +5923,6 @@ function checkCommentPermission(user, task) {
   // ✨ NEW: Check if user is mentioned in any comment on this task
   const isMentionedInComments = isUserMentionedInTask(userId, task);
 
-
   // Approver check - any approver has access to the task comments and attachments
   if (isApprover) {
     return true;
@@ -5777,7 +5930,6 @@ function checkCommentPermission(user, task) {
 
   // Manager - own tasks + subordinates' tasks
   if (userRoles.includes("manager")) {
-
     // Own task
     if (isTaskAssignee || isTaskCreator) {
       return true;
@@ -5806,7 +5958,6 @@ function checkCommentPermission(user, task) {
     userRoles.includes("user") ||
     !userRole
   ) {
-
     // Own task
     if (isTaskAssignee || isTaskCreator) {
       return true;
@@ -5821,7 +5972,6 @@ function checkCommentPermission(user, task) {
 
   // Individual User - only own tasks or when tagged as collaborator
   if (userRoles.includes("individual")) {
-
     // Own task (creator or assignee)
     if (isTaskAssignee || isTaskCreator) {
       return true;
@@ -5888,12 +6038,10 @@ export const getTaskComments = async (req, res) => {
 
     const comments = populatedTask?.comments || task.comments || [];
 
-
     // Process comments with populated author data
     const processedComments = comments.map((comment) => {
       // Handle both content and text fields for backward compatibility
       const text = comment.content || comment.text || "[Content not available]";
-
 
       // Handle author information based on whether it's populated or not
       let authorInfo;
@@ -5944,7 +6092,6 @@ export const getTaskComments = async (req, res) => {
           .filter(Boolean);
       }
 
-
       // Extract attachments - with lean() we get direct access to the array
       const attachmentsData = comment.attachments || [];
 
@@ -5960,7 +6107,6 @@ export const getTaskComments = async (req, res) => {
         updatedAt: comment.updatedAt,
         isEdited: comment.isEdited || false,
       };
-
 
       return processedComment;
     });
@@ -5978,7 +6124,6 @@ export const getTaskComments = async (req, res) => {
       });
     });
 
-
     // Separate top-level comments from replies and nest replies
     const topLevelComments = [];
 
@@ -5986,14 +6131,12 @@ export const getTaskComments = async (req, res) => {
       const commentId = comment._id.toString();
       const parentId = comment.parentId?.toString();
 
-
       if (!parentId || parentId === "null" || parentId === "") {
         // This is a top-level comment
         topLevelComments.push(commentId);
       } else {
         // This is a reply - add it to parent's replies array
         const parentComment = commentMap.get(parentId);
-
 
         if (parentComment) {
           const replyData = commentMap.get(commentId);
@@ -6004,7 +6147,6 @@ export const getTaskComments = async (req, res) => {
         }
       }
     });
-
 
     // Get final nested structure - only top-level comments with their replies nested
     const nestedComments = topLevelComments
@@ -6019,7 +6161,6 @@ export const getTaskComments = async (req, res) => {
         return comment;
       })
       .filter((comment) => comment !== null && comment !== undefined);
-
 
     // Apply pagination to top-level comments only (replies stay with parent)
     const startIndex = (page - 1) * limit;
@@ -6068,7 +6209,6 @@ export const updateTaskComment = async (req, res) => {
     const { content, mentions } = req.body;
     const user = req.user;
 
-
     // Get the task
     const task = await storage.getTaskById(taskId, user.id);
     if (!task) {
@@ -6077,7 +6217,6 @@ export const updateTaskComment = async (req, res) => {
         message: "Task not found or access denied",
       });
     }
-
 
     // Find the comment
     const comment = task.comments?.find(
@@ -6090,7 +6229,6 @@ export const updateTaskComment = async (req, res) => {
         message: "Comment not found",
       });
     }
-
 
     // Check permissions - user can edit own comments or moderators can edit any
     const canEdit = checkCommentEditPermission(user, task, comment);
@@ -6120,8 +6258,6 @@ export const updateTaskComment = async (req, res) => {
     comment.mentions = processedMentions; // Use processed mentions (ObjectIds only)
     comment.updatedAt = new Date();
     comment.isEdited = true;
-
-
 
     // 🔧 FIX: Clean all comments to ensure mentions and author are ObjectIds only
     const mongoose = (await import("mongoose")).default;
@@ -6199,10 +6335,8 @@ export const updateTaskComment = async (req, res) => {
       return cleanedComment;
     });
 
-
     // Update task with modified comment
     await storage.updateTask(taskId, { comments: cleanedComments }, user.id);
-
 
     // 🎯 Track Activity - Comment Updated
     try {
@@ -6242,7 +6376,6 @@ export const deleteTaskComment = async (req, res) => {
     const { taskId, commentId } = req.params;
     const user = req.user;
 
-
     // Get the task
     const task = await storage.getTaskById(taskId, user.id);
     if (!task) {
@@ -6276,7 +6409,6 @@ export const deleteTaskComment = async (req, res) => {
 
     // Remove comment
     task.comments.splice(commentIndex, 1);
-
 
     // 🔧 FIX: Clean all remaining comments to ensure only ObjectIds are saved
     const mongoose = (await import("mongoose")).default;
@@ -6356,10 +6488,8 @@ export const deleteTaskComment = async (req, res) => {
       return cleanedComment;
     });
 
-
     // Update task without the deleted comment
     await storage.updateTask(taskId, { comments: cleanedComments }, user.id);
-
 
     // 🎯 Track Activity - Comment Deleted
     try {
@@ -6394,7 +6524,6 @@ export const deleteTaskComment = async (req, res) => {
 
 // Helper function to check comment edit permissions
 function checkCommentEditPermission(user, task, comment) {
-
   // Handle role as array or string - Tasksetu Admin or Company Admin can edit any comment
   const userRoles = Array.isArray(user.role) ? user.role : [user.role];
   if (
@@ -6426,7 +6555,6 @@ function checkCommentEditPermission(user, task, comment) {
 
 // Helper function to check comment delete permissions
 function checkCommentDeletePermission(user, task, comment) {
-
   // Handle role as array or string - Tasksetu Admin or Company Admin can delete any comment (moderation)
   const userRoles = Array.isArray(user.role) ? user.role : [user.role];
 
@@ -6438,7 +6566,6 @@ function checkCommentDeletePermission(user, task, comment) {
     "org_admin",
   ];
   const hasAdminRole = userRoles.some((role) => adminRoles.includes(role));
-
 
   if (hasAdminRole) {
     return true;
@@ -6472,10 +6599,8 @@ export const replyToTaskComment = async (req, res) => {
     if (typeof mentions === "string") {
       try {
         mentions = JSON.parse(mentions);
-      } catch (e) {
-      }
+      } catch (e) {}
     }
-
 
     // Handle both 'content' and 'comment' fields for compatibility
     const replyContent = content || comment;
@@ -6487,7 +6612,6 @@ export const replyToTaskComment = async (req, res) => {
         debug: { receivedContent: content, receivedComment: comment },
       });
     }
-
 
     // Get the task to check permissions
     const task = await storage.getTaskById(taskId);
@@ -6532,7 +6656,6 @@ export const replyToTaskComment = async (req, res) => {
           })
         : [];
 
-
     // Create reply object for MongoDB according to schema
     // 🚨 CRITICAL: Only save ObjectId references, NOT full user objects
     const replyId = new Date().getTime().toString();
@@ -6540,23 +6663,35 @@ export const replyToTaskComment = async (req, res) => {
     // 🔧 Convert user.id to string if it's an ObjectId
     const authorIdString = user.id?.toString ? user.id.toString() : user.id;
 
-
-
     // Handle file attachments if present
     const attachments = [];
     if (req.files && req.files.length > 0) {
-      for (const file of req.files) {
-        attachments.push({
-          id:
-            new Date().getTime().toString() +
-            "-" +
-            Math.random().toString(36).substr(2, 9),
-          name: file.originalname,
-          filename: file.filename,
-          size: file.size,
-          type: file.mimetype,
-          url: `/uploads/task-attachments/${file.filename}`,
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: req.files,
+          userId: authorIdString,
+          organizationId: user.organizationId || null,
+          taskId: task._id,
+          commentId: replyId,
+          sourceType: FileSourceType.TASK_COMMENT,
+          scope: "tasks",
+          originalLocation: `task-comment-reply:${task._id}`,
         });
+        for (const { storedFile } of uploaded) {
+          attachments.push({
+            id: storedFile._id.toString(),
+            storedFileId: storedFile._id,
+            name: storedFile.originalName,
+            filename: storedFile.storedFilename,
+            size: storedFile.sizeBytes,
+            type: storedFile.mimeType,
+            url: `/api/storage/files/${storedFile._id}/download`,
+          });
+        }
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
       }
     }
 
@@ -6573,13 +6708,11 @@ export const replyToTaskComment = async (req, res) => {
       isEdited: false,
     };
 
-
     // 🔧 FIX: Clean existing comments to ensure mentions are ObjectIds only
     const cleanedComments = task.comments.map((comment, index) => {
       const cleanedComment = {
         ...(comment.toObject ? comment.toObject() : comment),
       };
-
 
       // 🔧 FIX: Clean author - ensure it's string ID, not ObjectId object
       if (cleanedComment.author) {
@@ -6601,7 +6734,6 @@ export const replyToTaskComment = async (req, res) => {
 
         cleanedComment.mentions = cleanedComment.mentions.map(
           (mention, mIndex) => {
-
             // If it's a full user object with id field (like from your error)
             if (typeof mention === "object" && mention !== null && mention.id) {
               return mention.id.toString ? mention.id.toString() : mention.id;
@@ -6625,12 +6757,10 @@ export const replyToTaskComment = async (req, res) => {
             return mention;
           },
         );
-
       }
 
       return cleanedComment;
     });
-
 
     // Add new reply to cleaned comments array
     cleanedComments.push(newReply);
@@ -6640,7 +6770,6 @@ export const replyToTaskComment = async (req, res) => {
 
     // 🚨 FINAL CHECK: Ensure ALL comments have string IDs (not ObjectId objects)
     cleanedComments.forEach((comment, idx) => {
-
       // Final conversion if needed
       if (comment.author && typeof comment.author !== "string") {
         comment.author = comment.author.toString();
@@ -6655,7 +6784,6 @@ export const replyToTaskComment = async (req, res) => {
         });
       }
     });
-
 
     // Update task with new reply
     try {
@@ -6701,13 +6829,11 @@ export const replyToTaskComment = async (req, res) => {
         .select("_id email firstName lastName role department designation")
         .lean();
 
-
       // Get mentions data if any
       if (processedMentions.length > 0) {
         populatedMentions = await User.find({ _id: { $in: processedMentions } })
           .select("_id email firstName lastName role department designation")
           .lean();
-
       }
     } catch (populateError) {
       console.error(
@@ -6781,16 +6907,20 @@ export const getTasks = async (req, res) => {
       search,
     } = req.query;
 
-
     const filter = {
       isDeleted: { $ne: true },
       parentTaskId: { $exists: false }, // Only parent tasks, exclude subtasks
     };
 
-    const userRoles = Array.isArray(user.role) ? user.role : [user.role || "employee"];
+    const userRoles = Array.isArray(user.role)
+      ? user.role
+      : [user.role || "employee"];
     let subordinateIds = [];
     if (userRoles.includes("manager")) {
-      subordinateIds = await getManagerSubordinateIds(user.id, user.organizationId);
+      subordinateIds = await getManagerSubordinateIds(
+        user.id,
+        user.organizationId,
+      );
     }
 
     // Filter by organization for org users, or by creator for individual users
@@ -6848,7 +6978,6 @@ export const getTasks = async (req, res) => {
       ];
     }
 
-
     const tasks = await storage.getTasksByFilter(filter, {
       page: parseInt(page),
       limit: parseInt(limit),
@@ -6858,7 +6987,12 @@ export const getTasks = async (req, res) => {
     if (Array.isArray(tasks)) {
       tasks.forEach((t) => {
         if (Array.isArray(t.subtasks)) {
-          t.subtasks = filterVisibleSubtasks(t.subtasks, user, subordinateIds, userRoles);
+          t.subtasks = filterVisibleSubtasks(
+            t.subtasks,
+            user,
+            subordinateIds,
+            userRoles,
+          );
         }
       });
     }
@@ -6913,10 +7047,15 @@ export const getTaskById = async (req, res) => {
       });
     }
 
-    const userRoles = Array.isArray(user.role) ? user.role : [user.role || "employee"];
+    const userRoles = Array.isArray(user.role)
+      ? user.role
+      : [user.role || "employee"];
     let subordinateIds = [];
     if (userRoles.includes("manager")) {
-      subordinateIds = await getManagerSubordinateIds(user.id, user.organizationId);
+      subordinateIds = await getManagerSubordinateIds(
+        user.id,
+        user.organizationId,
+      );
     }
 
     // Check if user has access to this task
@@ -6936,16 +7075,32 @@ export const getTaskById = async (req, res) => {
       // Check subtask or parent visibility within the organization
       const isSubtask = task.isSubtask || !!task.parentTaskId;
       if (isSubtask) {
-        const hasAccess = checkTaskOrSubtaskVisibility(task, user, subordinateIds, userRoles);
+        const hasAccess = checkTaskOrSubtaskVisibility(
+          task,
+          user,
+          subordinateIds,
+          userRoles,
+        );
         if (!hasAccess) {
           return res.status(403).json({
             success: false,
-            message: "Access denied: You do not have permission to view this subtask",
+            message:
+              "Access denied: You do not have permission to view this subtask",
           });
         }
       } else {
-        const isParentVisible = checkTaskOrSubtaskVisibility(task, user, subordinateIds, userRoles);
-        const visibleSubtasks = filterVisibleSubtasks(task.subtasks, user, subordinateIds, userRoles);
+        const isParentVisible = checkTaskOrSubtaskVisibility(
+          task,
+          user,
+          subordinateIds,
+          userRoles,
+        );
+        const visibleSubtasks = filterVisibleSubtasks(
+          task.subtasks,
+          user,
+          subordinateIds,
+          userRoles,
+        );
         if (!isParentVisible && visibleSubtasks.length === 0) {
           return res.status(403).json({
             success: false,
@@ -6954,8 +7109,18 @@ export const getTaskById = async (req, res) => {
         }
       }
     } else if (!task.organization && !user.organizationId) {
-      const hasAccess = checkTaskOrSubtaskVisibility(task, user, subordinateIds, userRoles);
-      const visibleSubtasks = filterVisibleSubtasks(task.subtasks, user, subordinateIds, userRoles);
+      const hasAccess = checkTaskOrSubtaskVisibility(
+        task,
+        user,
+        subordinateIds,
+        userRoles,
+      );
+      const visibleSubtasks = filterVisibleSubtasks(
+        task.subtasks,
+        user,
+        subordinateIds,
+        userRoles,
+      );
       if (!hasAccess && visibleSubtasks.length === 0) {
         return res.status(403).json({
           success: false,
@@ -7013,7 +7178,6 @@ export const getTaskById = async (req, res) => {
     // Get recent activities for this task
     const activities = await storage.getActivitiesForTask(id, 20);
     taskData.activities = activities;
-
 
     // Normalize user fields to ensure frontend gets objects instead of raw IDs
     const normalizeUser = (u) => {
@@ -7089,13 +7253,19 @@ export const getTaskById = async (req, res) => {
     }
 
     // 🔒 Filter subtasks to only those visible to the requesting user (unless requested for approval re-initiation workflow)
-    const isApprovalContextReq = req.query.forApproval === "true" || req.query.includeAllProcessSubtasks === "true";
-    if (!isApprovalContextReq && taskData.subtasks && Array.isArray(taskData.subtasks)) {
+    const isApprovalContextReq =
+      req.query.forApproval === "true" ||
+      req.query.includeAllProcessSubtasks === "true";
+    if (
+      !isApprovalContextReq &&
+      taskData.subtasks &&
+      Array.isArray(taskData.subtasks)
+    ) {
       taskData.subtasks = filterVisibleSubtasks(
         taskData.subtasks,
         user,
         subordinateIds,
-        userRoles
+        userRoles,
       );
     }
 
@@ -7135,7 +7305,6 @@ export const updateTask = async (req, res) => {
 
     // 👥 Parse contributorIds for update (handle array, JSON string, or FormData array)
     if (updates.contributorIds) {
-
       if (Array.isArray(updates.contributorIds)) {
         // Already an array
       } else if (typeof updates.contributorIds === "string") {
@@ -7173,7 +7342,7 @@ export const updateTask = async (req, res) => {
       task.isSubtask ||
       task.isProcessBuilderTask ||
       ["email", "approval", "milestone"].includes(
-        String(task.taskType || "").toLowerCase()
+        String(task.taskType || "").toLowerCase(),
       );
     const currentTaskStatus = String(task.status || "").toUpperCase();
     if (
@@ -7198,7 +7367,10 @@ export const updateTask = async (req, res) => {
       task.createdBy?._id?.toString() || task.createdBy?.toString();
 
     // 🔒 TITLE LOCK & ASSIGNEE PERMISSION CHECK FOR TASK TITLE EDITS
-    if (updates.title !== undefined && updates.title.trim() !== (task.title || "").trim()) {
+    if (
+      updates.title !== undefined &&
+      updates.title.trim() !== (task.title || "").trim()
+    ) {
       const taskStatusStr = String(task.status || "").toUpperCase();
       const taskAppStatusStr = String(task.approvalStatus || "").toUpperCase();
       const lockedStatuses = [
@@ -7221,15 +7393,21 @@ export const updateTask = async (req, res) => {
         });
       }
 
-      const isUserAdmin = ["company-admin", "org_admin", "admin", "super-admin", "tasksetu-admin"].includes(userRole);
+      const isUserAdmin = [
+        "company-admin",
+        "org_admin",
+        "admin",
+        "super-admin",
+        "tasksetu-admin",
+      ].includes(userRole);
       if (taskAssignedTo !== userId && !isUserAdmin) {
         return res.status(403).json({
           success: false,
-          message: "Access denied: Only the assigned user can edit the task title.",
+          message:
+            "Access denied: Only the assigned user can edit the task title.",
         });
       }
     }
-
 
     // 🚫 CONTRIBUTORS PERMISSION CHECK: Recurring task contributors cannot edit
     if (task.isRecurring && task.contributors) {
@@ -7265,7 +7443,6 @@ export const updateTask = async (req, res) => {
         "normal-user",
       ].includes(userRole)
     ) {
-
       if (taskAssignedTo !== userId && taskCreatedBy !== userId) {
         console.error("🔐 [UPDATE TASK] ❌ PERMISSION DENIED - Not task owner");
         return res.status(403).json({
@@ -7274,7 +7451,6 @@ export const updateTask = async (req, res) => {
             "Access denied: You can only update tasks assigned to you or created by you.",
         });
       }
-
     }
 
     // Manager: Can update own + subordinate tasks (TODO: requires manager-subordinate mapping)
@@ -7300,12 +7476,10 @@ export const updateTask = async (req, res) => {
       });
     }
 
-
     // Check organization permissions
     if (task.organization && user.organizationId) {
       const taskOrgId = getTaskOrganizationId(task.organization);
       const userOrgId = user.organizationId?.toString() || user.organizationId;
-
 
       if (taskOrgId !== userOrgId) {
         console.error(
@@ -7317,7 +7491,6 @@ export const updateTask = async (req, res) => {
             "Access denied: You do not have permission to update tasks from other organizations.",
         });
       }
-
     } else if (!task.organization && !user.organizationId) {
       // For individual users without organization, check if they created the task
 
@@ -7330,33 +7503,44 @@ export const updateTask = async (req, res) => {
           message: "Access denied: You can only update your own tasks.",
         });
       }
-
     }
 
     // 🛡️ TASK EDIT APPROVAL WORKFLOW: Check protected fields against 4 independent approval toggles
-    const taskOrgId = task.organization?._id || task.organization || user.organizationId;
+    const taskOrgId =
+      task.organization?._id || task.organization || user.organizationId;
     const orgApprovalSettings =
       await TaskChangeRequestService.getOrganizationApprovalSettings(taskOrgId);
 
     const { requiresApproval, requestedChanges } =
-      TaskChangeRequestService.evaluateApprovalRequirement(task, updates, orgApprovalSettings);
+      TaskChangeRequestService.evaluateApprovalRequirement(
+        task,
+        updates,
+        orgApprovalSettings,
+      );
 
     if (requiresApproval) {
       const hasDirectPermission =
-        TaskChangeRequestService.userHasDirectModificationPermission(user, task);
+        TaskChangeRequestService.userHasDirectModificationPermission(
+          user,
+          task,
+        );
 
       if (!hasDirectPermission) {
-        console.log("🛡️ [APPROVAL WORKFLOW] Protected field change detected requiring approval without direct authority. Creating TaskChangeRequest:", {
-          taskId: id,
-          userId: user.id,
-          requestedChanges,
-        });
+        console.log(
+          "🛡️ [APPROVAL WORKFLOW] Protected field change detected requiring approval without direct authority. Creating TaskChangeRequest:",
+          {
+            taskId: id,
+            userId: user.id,
+            requestedChanges,
+          },
+        );
 
         const changeRequestResult =
           await TaskChangeRequestService.createChangeRequest({
             taskId: id,
             requestedChanges,
-            reason: updates.reason || updates.changeReason || updates.notes || "",
+            reason:
+              updates.reason || updates.changeReason || updates.notes || "",
             userId: user.id,
             userRole,
             orgId: taskOrgId,
@@ -7443,7 +7627,6 @@ export const updateTask = async (req, res) => {
           });
         }
       }
-
     }
 
     // 🔄 Recurring Task Contributors Validation for Updates (PRD 4.3)
@@ -7454,7 +7637,6 @@ export const updateTask = async (req, res) => {
       updates.contributorIds.length > 0 &&
       user.organizationId
     ) {
-
       const User = (await import("../modals/userModal.js")).User;
       const assignedToId =
         updates.assignedTo?.toString?.() ||
@@ -7513,7 +7695,6 @@ export const updateTask = async (req, res) => {
               error: "CONTRIBUTOR_ASSIGNEE_CONFLICT",
             });
           }
-
         } catch (validationError) {
           console.error(
             "❌ [RECURRING CONTRIBUTORS UPDATE] Error validating contributor:",
@@ -7526,14 +7707,12 @@ export const updateTask = async (req, res) => {
           });
         }
       }
-
     }
 
     const prevAssignee =
       task.assignedTo?._id?.toString() || task.assignedTo?.toString();
     const prevStatus = task.status;
     const prevTimeEstimate = task.timeEstimate; // Capture previous estimate for activity tracking
-
 
     const updateData = {
       ...updates,
@@ -7556,35 +7735,47 @@ export const updateTask = async (req, res) => {
 
     // 🆕 Handle file uploads if present
     if (uploadedFiles && uploadedFiles.length > 0) {
-
       // Get existing attachments
       const existingAttachments = task.attachments || [];
 
-      // Create new attachment objects
-      const newAttachments = uploadedFiles.map((file) => ({
-        originalName: file.originalname,
-        filename: file.filename,
-        path: file.path,
-        size: file.size,
-        mimetype: file.mimetype,
-        url: `/uploads/${file.filename}`,
-        uploadedBy: user.id,
-        uploadedAt: new Date(),
-        version: 1,
-        deleted: false,
-      }));
-
+      let newAttachments = [];
+      try {
+        const uploaded = await persistMulterFilesForUser({
+          req,
+          files: uploadedFiles,
+          userId: user.id,
+          organizationId: task.organization || user.organizationId || null,
+          taskId: id,
+          sourceType: FileSourceType.TASK_ATTACHMENT,
+          scope: "tasks",
+          originalLocation: `task:${task.title || id}`,
+        });
+        newAttachments = uploaded.map(({ storedFile }) => ({
+          originalName: storedFile.originalName,
+          filename: storedFile.storedFilename,
+          path: storedFile.storageKey,
+          size: storedFile.sizeBytes,
+          mimetype: storedFile.mimeType,
+          url: `/api/storage/files/${storedFile._id}/download`,
+          storedFileId: storedFile._id,
+          uploadedBy: user.id,
+          uploadedAt: new Date(),
+          version: 1,
+          deleted: false,
+        }));
+      } catch (uploadErr) {
+        if (handleStorageUploadError(res, uploadErr)) return;
+        throw uploadErr;
+      }
 
       // Merge with existing attachments
       updateData.attachments = [...existingAttachments, ...newAttachments];
-
     }
 
     // 🔄 Handle contributors update for recurring tasks
     if (updates.contributorIds && updates.contributorIds.length >= 0) {
       updateData.contributors = updates.contributorIds;
     }
-
 
     // ✅ If status is being updated, validate against organization status configs
     if (updates.status !== undefined && updates.status !== null) {
@@ -7593,9 +7784,18 @@ export const updateTask = async (req, res) => {
       const normalized = rawNormalized;
 
       // ❌ LINKED TASK DEPENDENCY VALIDATION: Prevent status change if prerequisite linked task is not completed or cancelled
-      if (task.linkedTaskId && normalized !== String(task.status || "").trim().toUpperCase()) {
+      if (
+        task.linkedTaskId &&
+        normalized !==
+          String(task.status || "")
+            .trim()
+            .toUpperCase()
+      ) {
         try {
-          await LinkedTaskService.validateLinkedTaskCompletion(task, normalized);
+          await LinkedTaskService.validateLinkedTaskCompletion(
+            task,
+            normalized,
+          );
         } catch (depErr) {
           return res.status(400).json({
             success: false,
@@ -7702,7 +7902,6 @@ export const updateTask = async (req, res) => {
                 currentStatusConfig.allowedTransitions.includes(normalized) ||
                 (currentStatusCode === "OPEN" && normalized === "DONE");
 
-
               if (!isTransitionAllowed) {
                 return res.status(400).json({
                   success: false,
@@ -7713,7 +7912,6 @@ export const updateTask = async (req, res) => {
                   allowedTransitions: currentStatusConfig.allowedTransitions,
                 });
               }
-
             }
 
             // Layer 2: Prevent reverse status flow
@@ -7796,25 +7994,41 @@ export const updateTask = async (req, res) => {
     if (["IN_PROGRESS", "INPROGRESS"].includes(normTaskStatus)) {
       try {
         const fullTask = await storage.getTaskById(id);
-        if (fullTask && (fullTask.taskType === "email" || fullTask.subtaskType === "email")) {
-          const { EmailTaskService } = await import("../workflow/EmailTaskService.js");
+        if (
+          fullTask &&
+          (fullTask.taskType === "email" || fullTask.subtaskType === "email")
+        ) {
+          const { EmailTaskService } =
+            await import("../workflow/EmailTaskService.js");
           EmailTaskService.sendEmailTask(fullTask).catch((err) =>
-            console.error("❌ Email task send failed in updateTask:", err)
+            console.error("❌ Email task send failed in updateTask:", err),
           );
         }
-        if (fullTask && (fullTask.taskType === "approval" || fullTask.subtaskType === "approval")) {
-          const EnhancedNotificationHelper = (await import("../services/enhancedNotificationHelper.js")).default;
+        if (
+          fullTask &&
+          (fullTask.taskType === "approval" ||
+            fullTask.subtaskType === "approval")
+        ) {
+          const EnhancedNotificationHelper = (
+            await import("../services/enhancedNotificationHelper.js")
+          ).default;
           EnhancedNotificationHelper.notifyTaskCreation(fullTask, {
             taskType: "approval",
             createdBy: fullTask.createdBy,
             collaborators: fullTask.collaborators || [],
             approvers: fullTask.approvers || [],
           }).catch((aErr) =>
-            console.error("❌ Approval task notify failed in updateTask:", aErr)
+            console.error(
+              "❌ Approval task notify failed in updateTask:",
+              aErr,
+            ),
           );
         }
       } catch (taskNotifErr) {
-        console.error("❌ Failed to trigger task notifications in updateTask:", taskNotifErr);
+        console.error(
+          "❌ Failed to trigger task notifications in updateTask:",
+          taskNotifErr,
+        );
       }
     }
 
@@ -7829,7 +8043,6 @@ export const updateTask = async (req, res) => {
     // 🔗 MILESTONE DUE DATE SYNC: If this task is linked to a milestone, update milestone's due date
     if (updates.dueDate || updates.status) {
       try {
-
         // Find milestones that have this task linked
         const linkedMilestones = await Task.find(
           {
@@ -7841,16 +8054,13 @@ export const updateTask = async (req, res) => {
           { _id: 1, title: 1, status: 1, linkedTasks: 1 },
         ).lean();
 
-
         for (const milestone of linkedMilestones) {
           try {
-
             // Fetch all linked tasks to calculate new due date
             const linkedTasksData = await Task.find(
               { _id: { $in: milestone.linkedTasks } },
               { dueDate: 1, title: 1, status: 1 },
             ).lean();
-
 
             if (linkedTasksData && linkedTasksData.length > 0) {
               // Filter tasks with valid due dates and sort by due date (descending)
@@ -7871,7 +8081,6 @@ export const updateTask = async (req, res) => {
                   { $set: { dueDate: latestDueDate, updatedAt: new Date() } },
                   { new: true },
                 );
-
 
                 // Optional: Track activity for milestone due date change
                 try {
@@ -7913,7 +8122,6 @@ export const updateTask = async (req, res) => {
             );
           }
         }
-
       } catch (err) {
         console.error(
           "❌ [MILESTONE SYNC] Error in milestone sync:",
@@ -7927,7 +8135,6 @@ export const updateTask = async (req, res) => {
 
       // Only log if estimate actually changed
       if (prevTimeEstimate !== newTimeEstimate) {
-
         try {
           await storage.trackActivity({
             activityType:
@@ -7954,9 +8161,14 @@ export const updateTask = async (req, res) => {
     }
 
     // 🔗 Trigger Linked Task Engine auto-initiate if completed
-    if (updates.status && ["DONE", "COMPLETED"].includes(String(updates.status).trim().toUpperCase())) {
+    if (
+      updates.status &&
+      ["DONE", "COMPLETED"].includes(
+        String(updates.status).trim().toUpperCase(),
+      )
+    ) {
       await LinkedTaskService.onTaskCompleted(id).catch((err) =>
-        console.error("❌ Auto-initiate failed in updateTask:", err.message)
+        console.error("❌ Auto-initiate failed in updateTask:", err.message),
       );
     }
 
@@ -8107,7 +8319,6 @@ export const updateTaskStatus = async (req, res) => {
     const { status, notes } = req.body;
     const user = req.user;
 
-
     if (status === undefined || status === null) {
       return res.status(400).json({
         success: false,
@@ -8136,9 +8347,18 @@ export const updateTaskStatus = async (req, res) => {
     }
 
     // LINKED TASK DEPENDENCY VALIDATION(Prevent status change if prerequisite linked task is not completed or cancelled)
-    if (task.linkedTaskId && normalizedStatus !== String(task.status || "").trim().toUpperCase()) {
+    if (
+      task.linkedTaskId &&
+      normalizedStatus !==
+        String(task.status || "")
+          .trim()
+          .toUpperCase()
+    ) {
       try {
-        await LinkedTaskService.validateLinkedTaskCompletion(task, normalizedStatus);
+        await LinkedTaskService.validateLinkedTaskCompletion(
+          task,
+          normalizedStatus,
+        );
       } catch (depErr) {
         return res.status(400).json({
           success: false,
@@ -8147,7 +8367,6 @@ export const updateTaskStatus = async (req, res) => {
         });
       }
     }
-
 
     // ❌ VALIDATION: Task is already DONE - no status changes allowed
     if (task.status === "DONE") {
@@ -8162,7 +8381,6 @@ export const updateTaskStatus = async (req, res) => {
     if (task.organization && user.organizationId) {
       const taskOrgId = getTaskOrganizationId(task.organization);
       const userOrgId = user.organizationId?.toString() || user.organizationId;
-
 
       if (taskOrgId !== userOrgId) {
         return res.status(403).json({
@@ -8184,7 +8402,6 @@ export const updateTaskStatus = async (req, res) => {
         (collab) => (collab._id?.toString() || collab.toString()) === userId,
       );
 
-
       if (!isCreator && !isAssignee && !isCollaborator) {
         return res.status(403).json({
           success: false,
@@ -8194,22 +8411,36 @@ export const updateTaskStatus = async (req, res) => {
     }
 
     // 🛡️ TASK EDIT APPROVAL WORKFLOW: Check if status change requires approval
-    if (normalizedStatus !== String(task.status || "").trim().toUpperCase()) {
-      const taskOrgId = task.organization?._id || task.organization || user.organizationId;
+    if (
+      normalizedStatus !==
+      String(task.status || "")
+        .trim()
+        .toUpperCase()
+    ) {
+      const taskOrgId =
+        task.organization?._id || task.organization || user.organizationId;
       const orgApprovalSettings =
-        await TaskChangeRequestService.getOrganizationApprovalSettings(taskOrgId);
+        await TaskChangeRequestService.getOrganizationApprovalSettings(
+          taskOrgId,
+        );
 
       if (orgApprovalSettings.statusApprovalEnabled) {
         const hasDirectPermission =
-          TaskChangeRequestService.userHasDirectModificationPermission(user, task);
+          TaskChangeRequestService.userHasDirectModificationPermission(
+            user,
+            task,
+          );
 
         if (!hasDirectPermission) {
-          console.log("🛡️ [APPROVAL WORKFLOW] Status change detected without direct authority. Creating TaskChangeRequest:", {
-            taskId: id,
-            userId: user.id || user._id,
-            fromStatus: task.status,
-            toStatus: normalizedStatus,
-          });
+          console.log(
+            "🛡️ [APPROVAL WORKFLOW] Status change detected without direct authority. Creating TaskChangeRequest:",
+            {
+              taskId: id,
+              userId: user.id || user._id,
+              fromStatus: task.status,
+              toStatus: normalizedStatus,
+            },
+          );
 
           const changeRequestResult =
             await TaskChangeRequestService.createChangeRequest({
@@ -8223,7 +8454,7 @@ export const updateTaskStatus = async (req, res) => {
               reason: req.body?.reason || req.body?.changeReason || notes || "",
               userId: user.id || user._id,
               userRole: getHighestPriorityRole(user.role),
-              orgId: taskOrgId, 
+              orgId: taskOrgId,
             });
 
           return res.status(200).json({
@@ -8237,7 +8468,6 @@ export const updateTaskStatus = async (req, res) => {
         }
       }
     }
-
 
     // ✅ SUBTASK COMPLETION VALIDATION
     // Ensure all subtasks are completed before marking parent as DONE
@@ -8338,9 +8568,10 @@ export const updateTaskStatus = async (req, res) => {
             currentStatusConfig.allowedTransitions.length > 0
           ) {
             const isTransitionAllowed =
-              currentStatusConfig.allowedTransitions.includes(normalizedStatus) ||
+              currentStatusConfig.allowedTransitions.includes(
+                normalizedStatus,
+              ) ||
               (currentStatusCode === "OPEN" && normalizedStatus === "DONE");
-
 
             if (!isTransitionAllowed) {
               return res.status(400).json({
@@ -8355,7 +8586,6 @@ export const updateTaskStatus = async (req, res) => {
                   .join(", "),
               });
             }
-
           }
 
           // ✅ ADDITIONAL SAFETY: Prevent Reverse Status Flow
@@ -8466,11 +8696,17 @@ export const updateTaskStatus = async (req, res) => {
 
       if (["DONE", "COMPLETED"].includes(normalizedStatus)) {
         await LinkedTaskService.onTaskCompleted(id).catch((err) =>
-          console.error("❌ Auto-initiate failed in updateTaskStatus (subtask):", err.message)
+          console.error(
+            "❌ Auto-initiate failed in updateTaskStatus (subtask):",
+            err.message,
+          ),
         );
         const fullSubtaskDoc = await Task.findById(id);
         if (fullSubtaskDoc) {
-          await checkAndNotifyApprovalTaskOnContextStepCompletion(fullSubtaskDoc, user);
+          await checkAndNotifyApprovalTaskOnContextStepCompletion(
+            fullSubtaskDoc,
+            user,
+          );
         }
       }
 
@@ -8478,25 +8714,45 @@ export const updateTaskStatus = async (req, res) => {
       if (["IN_PROGRESS", "INPROGRESS"].includes(normalizedStatus)) {
         try {
           const fullSubtask = await Task.findById(id);
-          if (fullSubtask && (fullSubtask.taskType === "email" || fullSubtask.subtaskType === "email")) {
-            const { EmailTaskService } = await import("../workflow/EmailTaskService.js");
+          if (
+            fullSubtask &&
+            (fullSubtask.taskType === "email" ||
+              fullSubtask.subtaskType === "email")
+          ) {
+            const { EmailTaskService } =
+              await import("../workflow/EmailTaskService.js");
             EmailTaskService.sendEmailTask(fullSubtask).catch((err) =>
-              console.error("❌ Email subtask send failed in updateTaskStatus:", err)
+              console.error(
+                "❌ Email subtask send failed in updateTaskStatus:",
+                err,
+              ),
             );
           }
-          if (fullSubtask && (fullSubtask.taskType === "approval" || fullSubtask.subtaskType === "approval")) {
-            const EnhancedNotificationHelper = (await import("../services/enhancedNotificationHelper.js")).default;
+          if (
+            fullSubtask &&
+            (fullSubtask.taskType === "approval" ||
+              fullSubtask.subtaskType === "approval")
+          ) {
+            const EnhancedNotificationHelper = (
+              await import("../services/enhancedNotificationHelper.js")
+            ).default;
             EnhancedNotificationHelper.notifyTaskCreation(fullSubtask, {
               taskType: "approval",
               createdBy: fullSubtask.createdBy,
               collaborators: fullSubtask.collaborators || [],
               approvers: fullSubtask.approvers || [],
             }).catch((aErr) =>
-              console.error("❌ Approval subtask notify failed in updateTaskStatus:", aErr)
+              console.error(
+                "❌ Approval subtask notify failed in updateTaskStatus:",
+                aErr,
+              ),
             );
           }
         } catch (subNotifErr) {
-          console.error("❌ Failed to trigger subtask notifications in updateTaskStatus:", subNotifErr);
+          console.error(
+            "❌ Failed to trigger subtask notifications in updateTaskStatus:",
+            subNotifErr,
+          );
         }
       }
 
@@ -8638,7 +8894,6 @@ export const updateTaskStatus = async (req, res) => {
         });
 
         if (incompleteSubtasks.length > 0) {
-
           // Check if user is Admin (can force complete)
           const userRoles = Array.isArray(user.role) ? user.role : [user.role];
           const isAdmin =
@@ -8665,7 +8920,6 @@ export const updateTaskStatus = async (req, res) => {
                 : null,
             });
           }
-
         }
       }
 
@@ -8791,7 +9045,10 @@ export const updateTaskStatus = async (req, res) => {
 
     if (["DONE", "COMPLETED"].includes(normalizedStatus)) {
       await LinkedTaskService.onTaskCompleted(id).catch((err) =>
-        console.error("❌ Auto-initiate failed in updateTaskStatus (task):", err.message)
+        console.error(
+          "❌ Auto-initiate failed in updateTaskStatus (task):",
+          err.message,
+        ),
       );
     }
 
@@ -8799,25 +9056,44 @@ export const updateTaskStatus = async (req, res) => {
     if (["IN_PROGRESS", "INPROGRESS"].includes(normalizedStatus)) {
       try {
         const fullTask = await storage.getTaskById(id);
-        if (fullTask && (fullTask.taskType === "email" || fullTask.subtaskType === "email")) {
-          const { EmailTaskService } = await import("../workflow/EmailTaskService.js");
+        if (
+          fullTask &&
+          (fullTask.taskType === "email" || fullTask.subtaskType === "email")
+        ) {
+          const { EmailTaskService } =
+            await import("../workflow/EmailTaskService.js");
           EmailTaskService.sendEmailTask(fullTask).catch((err) =>
-            console.error("❌ Email task send failed in updateTaskStatus:", err)
+            console.error(
+              "❌ Email task send failed in updateTaskStatus:",
+              err,
+            ),
           );
         }
-        if (fullTask && (fullTask.taskType === "approval" || fullTask.subtaskType === "approval")) {
-          const EnhancedNotificationHelper = (await import("../services/enhancedNotificationHelper.js")).default;
+        if (
+          fullTask &&
+          (fullTask.taskType === "approval" ||
+            fullTask.subtaskType === "approval")
+        ) {
+          const EnhancedNotificationHelper = (
+            await import("../services/enhancedNotificationHelper.js")
+          ).default;
           EnhancedNotificationHelper.notifyTaskCreation(fullTask, {
             taskType: "approval",
             createdBy: fullTask.createdBy,
             collaborators: fullTask.collaborators || [],
             approvers: fullTask.approvers || [],
           }).catch((aErr) =>
-            console.error("❌ Approval task notify failed in updateTaskStatus:", aErr)
+            console.error(
+              "❌ Approval task notify failed in updateTaskStatus:",
+              aErr,
+            ),
           );
         }
       } catch (taskNotifErr) {
-        console.error("❌ Failed to trigger task notifications in updateTaskStatus:", taskNotifErr);
+        console.error(
+          "❌ Failed to trigger task notifications in updateTaskStatus:",
+          taskNotifErr,
+        );
       }
     }
 
@@ -8909,7 +9185,6 @@ export const updateTaskStatus = async (req, res) => {
           },
         });
       }
-
     } catch (notificationError) {
       console.error(
         "Failed to send status change notification:",
@@ -8928,7 +9203,6 @@ export const updateTaskStatus = async (req, res) => {
     if (updatedTask.linkedToMilestone) {
       await updateMilestoneProgressOnTaskChange(updatedTask._id);
     }
-
 
     // ✅ Re-fetch fresh from DB so all fields including cancelNotes appear in response
     const freshTask = await Task.findById(id).lean();
@@ -8957,14 +9231,12 @@ export const updateTaskStatus = async (req, res) => {
 // 🔄 Scheduled Recurring Task Generation (Cron Job Function)
 export const generateScheduledRecurringTasks = async () => {
   try {
-
     // Find all active recurring tasks that need next occurrence
     const recurringTasks = await storage.getAllTasks({
       isRecurring: true,
       status: { $ne: "cancelled" },
       nextDueDate: { $lte: new Date(Date.now() + 24 * 60 * 60 * 1000) }, // Within next 24 hours
     });
-
 
     let processedCount = 0;
     let errorCount = 0;
@@ -8992,7 +9264,6 @@ export const generateScheduledRecurringTasks = async () => {
           if (nextOccurrence) {
             const createdTask = await storage.createTask(nextOccurrence);
             processedCount++;
-
 
             // ✅ Increment occurrenceCount on parent template (Section 4.3)
             try {
@@ -9051,7 +9322,6 @@ export const generateScheduledRecurringTasks = async () => {
         errorCount++;
       }
     }
-
 
     return {
       success: true,
@@ -9204,7 +9474,6 @@ export const deleteTask = async (req, res) => {
     const { id } = req.params;
     const user = req.user;
 
-
     const task = await storage.getTaskById(id);
 
     if (!task) {
@@ -9224,7 +9493,6 @@ export const deleteTask = async (req, res) => {
       task.assignedTo?._id?.toString() || task.assignedTo?.toString();
     const taskCreatedBy =
       task.createdBy?._id?.toString() || task.createdBy?.toString();
-
 
     // 🚫 CONTRIBUTORS PERMISSION CHECK: Recurring task contributors cannot delete
     if (task.isRecurring && task.contributors) {
@@ -9259,7 +9527,6 @@ export const deleteTask = async (req, res) => {
         "normal-user",
       ].includes(userRole)
     ) {
-
       // Check if user is creator, assignee, or collaborator
       const isCreator = taskCreatedBy === userId;
       const isAssignee = taskAssignedTo === userId;
@@ -9267,7 +9534,6 @@ export const deleteTask = async (req, res) => {
         const collabId = collab._id?.toString() || collab.toString();
         return collabId === userId;
       });
-
 
       if (!isCreator && !isAssignee && !isCollaborator) {
         console.error(
@@ -9279,7 +9545,6 @@ export const deleteTask = async (req, res) => {
             "Access denied: You can only delete tasks assigned to you, created by you, or where you are a collaborator.",
         });
       }
-
     }
 
     // Manager: Can delete own + subordinate tasks (TODO: requires manager-subordinate mapping)
@@ -9305,12 +9570,10 @@ export const deleteTask = async (req, res) => {
       });
     }
 
-
     // Check organization permissions
     if (task.organization && user.organizationId) {
       const taskOrgId = getTaskOrganizationId(task.organization);
       const userOrgId = user.organizationId?.toString() || user.organizationId;
-
 
       if (taskOrgId !== userOrgId) {
         return res.status(403).json({
@@ -9319,7 +9582,6 @@ export const deleteTask = async (req, res) => {
             "Access denied: You do not have permission to delete tasks from other organizations.",
         });
       }
-
     } else if (!task.organization && !user.organizationId) {
       // For individual users without organization, check if they created the task, are assigned, or are collaborator
       const taskCreatedById =
@@ -9335,7 +9597,6 @@ export const deleteTask = async (req, res) => {
         return collabId === userId;
       });
 
-
       if (!isCreator && !isAssignee && !isCollaborator) {
         return res.status(403).json({
           success: false,
@@ -9343,10 +9604,7 @@ export const deleteTask = async (req, res) => {
             "Access denied: You can only delete tasks you created, are assigned to, or are a collaborator on.",
         });
       }
-
     }
-
-
 
     // TASK TYPE-SPECIFIC DELETE VALIDATION
     const taskType = task.taskType || "regular";
@@ -9391,85 +9649,27 @@ export const deleteTask = async (req, res) => {
       return task.convertedFromQuickTask === true;
     };
 
-    // TASK-SPECIFIC DELETE CONDITIONS
+    // Status checks removed per requirement: authorized users can delete tasks regardless of task or subtask status
     let deleteAllowed = true;
     let errorMessage = "";
 
-
-    // Helper: allowed statuses for deletion
-    const DELETABLE_STATUSES = ["OPEN", "ONHOLD", "CANCELLED"];
-
-    // Helper: check subtask statuses for parent task deletion
-    const checkSubtaskStatusesForDeletion = async (taskId) => {
-      try {
-        const subtasks = await storage.getSubtasksByParentId(taskId);
-        if (!subtasks || subtasks.length === 0)
-          return { allowed: true, blockers: [] };
-        // Filter only non-deleted subtasks
-        const activeSubtasks = subtasks.filter((st) => !st.isDeleted);
-        if (activeSubtasks.length === 0) return { allowed: true, blockers: [] };
-        const blockerSubtasks = activeSubtasks.filter(
-          (st) => !["ONHOLD", "CANCELLED"].includes(st.status),
-        );
-        if (blockerSubtasks.length > 0) {
-          return {
-            allowed: false,
-            blockers: blockerSubtasks.map((st) => ({
-              id: st._id,
-              title: st.title,
-              status: st.status,
-            })),
-          };
-        }
-        return { allowed: true, blockers: [] };
-      } catch (error) {
-        console.error("Error checking subtask statuses:", error);
-        return { allowed: true, blockers: [] };
-      }
-    };
-
     switch (taskType.toLowerCase()) {
       case "regular":
-
-        // Condition 1: Task Status must be OPEN, ONHOLD, or CANCELLED
-        if (task.status && !DELETABLE_STATUSES.includes(task.status)) {
-          deleteAllowed = false;
-          errorMessage = `Cannot delete task with status "${task.status}". Only tasks with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-        }
-
-        // Condition 2: Check subtask statuses (if any exist)
-        if (deleteAllowed) {
-          const subtaskCheck = await checkSubtaskStatusesForDeletion(id);
-          if (!subtaskCheck.allowed) {
-            deleteAllowed = false;
-            const blockerList = subtaskCheck.blockers
-              .map((b) => `"${b.title}" (${b.status})`)
-              .join(", ");
-            errorMessage = `Cannot delete task: The following subtask(s) are not ONHOLD or CANCELLED: ${blockerList}. Please update their status before deleting.`;
-          }
-        }
-
-        // Condition 3: Created by Current User (already checked above)
-
-        // Condition 4: Not Linked with Milestone
         if (deleteAllowed && isLinkedToMilestone(task)) {
           deleteAllowed = false;
           errorMessage = "Cannot delete a started or dependent task.";
         }
 
-        // Condition 5: Not Part of Approval Workflow
         if (deleteAllowed && isApprovalLinked(task)) {
           deleteAllowed = false;
           errorMessage = "Cannot delete a started or dependent task.";
         }
 
-        // Condition 6: Not Recurring Child
         if (deleteAllowed && isRecurringChild(task)) {
           deleteAllowed = false;
           errorMessage = "Cannot delete a started or dependent task.";
         }
 
-        // Admin Override
         if (!deleteAllowed && isAdmin(user)) {
           deleteAllowed = true;
           errorMessage = "";
@@ -9478,80 +9678,10 @@ export const deleteTask = async (req, res) => {
         break;
 
       case "recurring":
-
-        // Check if this is parent pattern or instance
-        if (task.isRecurringInstance) {
-
-          // Instance conditions - allow OPEN, ONHOLD, CANCELLED
-          if (task.status && !DELETABLE_STATUSES.includes(task.status)) {
-            deleteAllowed = false;
-            errorMessage = `Cannot delete recurring instance with status "${task.status}". Only instances with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-          }
-
-          if (deleteAllowed) {
-            const subtaskCheck = await checkSubtaskStatusesForDeletion(id);
-            if (!subtaskCheck.allowed) {
-              deleteAllowed = false;
-              const blockerList = subtaskCheck.blockers
-                .map((b) => `"${b.title}" (${b.status})`)
-                .join(", ");
-              errorMessage = `Cannot delete recurring instance: The following subtask(s) are not ONHOLD or CANCELLED: ${blockerList}. Please update their status before deleting.`;
-            }
-          }
-        } else {
-
-          // Parent pattern conditions
-          // Check if any instances are in progress
-          try {
-            const activeInstances =
-              await storage.getActiveRecurringInstances(id);
-            if (activeInstances && activeInstances.length > 0) {
-              deleteAllowed = false;
-              errorMessage = "Stop recurring pattern before deletion.";
-            }
-          } catch (error) {
-            console.error("Error checking active instances:", error);
-          }
-
-          // Check if recurrence is stopped
-          if (deleteAllowed && task.recurrenceActive === true) {
-            deleteAllowed = false;
-            errorMessage = "Stop recurring pattern before deletion.";
-          }
-        }
-
-        // Admin Override
-        if (!deleteAllowed && isAdmin(user)) {
-          deleteAllowed = true;
-          errorMessage = "";
-        }
-
+        // Allow deleting recurring pattern or individual instances without blocking on active instances/status
         break;
 
       case "milestone":
-
-        // Condition 1: Milestone Status must be OPEN, ONHOLD, or CANCELLED
-        if (task.status && !DELETABLE_STATUSES.includes(task.status)) {
-          deleteAllowed = false;
-          errorMessage = `Cannot delete milestone with status "${task.status}". Only milestones with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-        }
-
-        // Condition 2: Check subtask statuses (if any exist)
-        if (deleteAllowed) {
-          const subtaskCheck = await checkSubtaskStatusesForDeletion(id);
-          if (!subtaskCheck.allowed) {
-            deleteAllowed = false;
-            const blockerList = subtaskCheck.blockers
-              .map((b) => `"${b.title}" (${b.status})`)
-              .join(", ");
-            errorMessage = `Cannot delete milestone: The following subtask(s) are not ONHOLD or CANCELLED: ${blockerList}. Please update their status before deleting.`;
-          }
-        }
-
-        // Removed Condition 3: Created by Manager / Admin check
-        // All users can now delete milestones if they are open and have no subtasks
-
-        // Admin Override
         if (!deleteAllowed && isAdmin(user)) {
           deleteAllowed = true;
           errorMessage = "";
@@ -9560,14 +9690,6 @@ export const deleteTask = async (req, res) => {
         break;
 
       case "approval":
-
-        // Condition 1: Approval Task status must be OPEN, ONHOLD, or CANCELLED
-        if (task.status && !DELETABLE_STATUSES.includes(task.status)) {
-          deleteAllowed = false;
-          errorMessage = `Cannot delete approval task with status "${task.status}". Only tasks with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-        }
-
-        // Condition 2: Any approval/rejection/comment exists
         if (
           deleteAllowed &&
           (task.approvalComments?.length > 0 || task.approvalStatus)
@@ -9576,19 +9698,6 @@ export const deleteTask = async (req, res) => {
           errorMessage = "Locked for audit compliance.";
         }
 
-        // Condition 3: Check subtask statuses (if any exist)
-        if (deleteAllowed) {
-          const subtaskCheck = await checkSubtaskStatusesForDeletion(id);
-          if (!subtaskCheck.allowed) {
-            deleteAllowed = false;
-            const blockerList = subtaskCheck.blockers
-              .map((b) => `"${b.title}" (${b.status})`)
-              .join(", ");
-            errorMessage = `Cannot delete approval task: The following subtask(s) are not ONHOLD or CANCELLED: ${blockerList}. Please update their status before deleting.`;
-          }
-        }
-
-        // Admin Override (Only by Tasksetu Admin)
         if (!deleteAllowed && user.role === "tasksetu_admin") {
           deleteAllowed = true;
           errorMessage = "";
@@ -9597,8 +9706,6 @@ export const deleteTask = async (req, res) => {
         break;
 
       case "subtask":
-
-        // Condition 1: Parent Task Active
         if (task.parentTaskId) {
           try {
             const parentTask = await storage.getTaskById(task.parentTaskId);
@@ -9615,19 +9722,6 @@ export const deleteTask = async (req, res) => {
           }
         }
 
-        // Condition 2: Sub-task Status must be OPEN, ONHOLD, or CANCELLED
-        if (
-          deleteAllowed &&
-          task.status &&
-          !DELETABLE_STATUSES.includes(task.status)
-        ) {
-          deleteAllowed = false;
-          errorMessage = `Cannot delete sub-task with status "${task.status}". Only subtasks with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-        }
-
-        // Condition 3: Created by parent owner (already checked above)
-
-        // Condition 4: Not linked to milestone/approval
         if (
           deleteAllowed &&
           (isLinkedToMilestone(task) || isApprovalLinked(task))
@@ -9640,51 +9734,16 @@ export const deleteTask = async (req, res) => {
         break;
 
       case "quick":
-
-        // Condition 1: Task not converted to full task
         if (isConvertedFromQuickTask(task)) {
           deleteAllowed = false;
           errorMessage =
             "Quick task already converted or completed; cannot delete.";
         }
 
-        // Condition 2: Created by self (already checked above)
-
-        // Condition 3: Status must be OPEN, ONHOLD, or CANCELLED
-        if (
-          deleteAllowed &&
-          task.status &&
-          !DELETABLE_STATUSES.includes(task.status)
-        ) {
-          deleteAllowed = false;
-          errorMessage = `Cannot delete quick task with status "${task.status}". Only tasks with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-        }
-
         break;
 
       default:
-        // For unknown task types, apply basic conditions
-        if (task.status && !DELETABLE_STATUSES.includes(task.status)) {
-          deleteAllowed = false;
-          errorMessage = `Cannot delete task with status "${task.status}". Only tasks with status OPEN, ONHOLD or CANCELLED can be deleted.`;
-        }
-
-        if (deleteAllowed) {
-          const subtaskCheck = await checkSubtaskStatusesForDeletion(id);
-          if (!subtaskCheck.allowed) {
-            deleteAllowed = false;
-            const blockerList = subtaskCheck.blockers
-              .map((b) => `"${b.title}" (${b.status})`)
-              .join(", ");
-            errorMessage = `Cannot delete task: The following subtask(s) are not ONHOLD or CANCELLED: ${blockerList}. Please update their status before deleting.`;
-          }
-        }
-
-        // Admin Override
-        if (!deleteAllowed && isAdmin(user)) {
-          deleteAllowed = true;
-          errorMessage = "";
-        }
+        break;
     }
 
     // FINAL VALIDATION RESULT
@@ -9696,73 +9755,55 @@ export const deleteTask = async (req, res) => {
       });
     }
 
-
-    // Keep assignee for counter recalculation
+    // Keep assignee and child subtasks for cleanup & counter recalculation
     const assignee = task?.assignedTo;
+    const childSubtasks = await Task.find({ parentTaskId: id })
+      .select("_id assignedTo googleCalendarEventId")
+      .lean();
 
-    // Soft delete
-    const updateResult = await storage.updateTask(
-      id,
-      {
-        isDeleted: true,
-        deletedBy: user.id,
-        deletedAt: new Date(),
-        updatedAt: new Date(),
-      },
-      user.id,
-    );
-
-    // Activity feed: "Task deleted by {User} on {Date}"
-    try {
-      await ActivityHelper.logActivity({
-        activityType: ActivityHelper.ACTIVITY_TYPES.TASK_DELETED,
-        user: user.id,
-        organization: task.organization || null,
-        relatedId: id,
-        relatedType: "task",
-        data: {
-          taskTitle: task.title,
-          taskType: taskType,
-          deletedBy: user.email || user.name || user.id,
-          deletedAt: new Date().toISOString(),
-        },
-      });
-    } catch (actErr) {
-      console.error("Failed to log delete activity:", actErr);
+    // Permanently delete child subtasks (and clean up their calendar events if any)
+    if (childSubtasks.length > 0) {
+      for (const st of childSubtasks) {
+        if (st.googleCalendarEventId) {
+          await storage.deleteGoogleCalendarEventForTask(st);
+        }
+      }
+      await Task.deleteMany({ parentTaskId: id });
     }
+
+    // Permanent hard delete (also logs TASK_DELETED activity and removes Google Calendar event)
+    await storage.deleteTask(id, user.id);
 
     // Audit log for task deletion
     await auditLogger.logTaskDeletion(task, user, req);
 
-    // Verify the update by fetching the task again
-    const updatedTask = await storage.getTaskById(id);
-
-    // Double check with direct database query
-    if (updatedTask && !updatedTask.isDeleted) {
-      console.error("❌ WARNING: Task was not properly marked as deleted!");
-      console.error(
-        "Expected isDeleted: true, but got:",
-        updatedTask.isDeleted,
-      );
-    } else if (updatedTask && updatedTask.isDeleted) {
-    } else {
-      console.error("❌ ERROR: Could not retrieve updated task from database");
-    }
-
-    // ADDITIONAL DATABASE VERIFICATION - Direct MongoDB check
+    // Verify permanent removal from database
     try {
       const directDbCheck = await storage.directTaskCheck(id);
+      if (directDbCheck) {
+        console.error("❌ WARNING: Task still exists after permanent delete:", id);
+      }
     } catch (dbError) {
       console.error("Error in direct database check:", dbError);
     }
 
-    // Recalculate counters for assignee after delete
+    // Recalculate counters for task assignee and any child subtask assignees
     await recalcUserTaskCounters(assignee);
-
+    const parentAssigneeId = assignee?._id?.toString() || assignee?.toString();
+    const subtaskAssigneeIds = [
+      ...new Set(
+        childSubtasks
+          .map((st) => st.assignedTo?.toString())
+          .filter((stAssigneeId) => stAssigneeId && stAssigneeId !== parentAssigneeId),
+      ),
+    ];
+    for (const stAssigneeId of subtaskAssigneeIds) {
+      await recalcUserTaskCounters(stAssigneeId);
+    }
 
     res.json({
       success: true,
-      message: "Task deleted successfully",
+      message: "Task permanently deleted",
     });
   } catch (error) {
     console.error("Error deleting task:", error);
@@ -9790,9 +9831,12 @@ export const approveOrRejectTask = async (req, res) => {
       });
     }
 
-    const approverUser = await User.findById(user.id).select("firstName lastName email");
+    const approverUser = await User.findById(user.id).select(
+      "firstName lastName email",
+    );
     const approverName = approverUser
-      ? `${approverUser.firstName || ""} ${approverUser.lastName || ""}`.trim() || user.email
+      ? `${approverUser.firstName || ""} ${approverUser.lastName || ""}`.trim() ||
+        user.email
       : user.email || "Approver";
 
     // ✅ SECURITY: Prevent creator self-approval (unless explicitly in approvers list)
@@ -9818,7 +9862,9 @@ export const approveOrRejectTask = async (req, res) => {
     }
 
     // 🔐 CONTEXT TASK COMPLETION VALIDATION: Prevent approval/rejection if linked context task is not completed yet
-    const isSubtaskApproval = Boolean(task.isSubtask || task.parentTaskId || task.parentTask);
+    const isSubtaskApproval = Boolean(
+      task.isSubtask || task.parentTaskId || task.parentTask,
+    );
     const configuredContextTaskId =
       task.contextTaskId ||
       task.contextTask ||
@@ -9834,19 +9880,26 @@ export const approveOrRejectTask = async (req, res) => {
       let targetContextSubtask = null;
 
       if (configuredContextTaskId) {
-        const contextIdStr = typeof configuredContextTaskId === "object" ? (configuredContextTaskId._id || configuredContextTaskId.id) : configuredContextTaskId;
+        const contextIdStr =
+          typeof configuredContextTaskId === "object"
+            ? configuredContextTaskId._id || configuredContextTaskId.id
+            : configuredContextTaskId;
         targetContextSubtask = await Task.findById(contextIdStr);
         if (!targetContextSubtask && parentId) {
           const parentDoc = await Task.findById(parentId);
           if (parentDoc && Array.isArray(parentDoc.subtasks)) {
-            targetContextSubtask = parentDoc.subtasks.find(st => (st._id || st.id)?.toString() === contextIdStr.toString());
+            targetContextSubtask = parentDoc.subtasks.find(
+              (st) => (st._id || st.id)?.toString() === contextIdStr.toString(),
+            );
           }
         }
       } else if (parentId) {
         const parentDoc = await Task.findById(parentId);
         if (parentDoc && Array.isArray(parentDoc.subtasks)) {
           const currentIdStr = task._id.toString();
-          const currentIdx = parentDoc.subtasks.findIndex(st => (st._id || st.id)?.toString() === currentIdStr);
+          const currentIdx = parentDoc.subtasks.findIndex(
+            (st) => (st._id || st.id)?.toString() === currentIdStr,
+          );
           if (currentIdx > 0) {
             targetContextSubtask = parentDoc.subtasks[currentIdx - 1];
           }
@@ -9854,10 +9907,15 @@ export const approveOrRejectTask = async (req, res) => {
       }
 
       if (targetContextSubtask) {
-        const stStatus = String(targetContextSubtask.status || "").toUpperCase();
+        const stStatus = String(
+          targetContextSubtask.status || "",
+        ).toUpperCase();
         const isDone = stStatus === "DONE" || stStatus === "COMPLETED";
         if (!isDone) {
-          const contextTitle = targetContextSubtask.title || targetContextSubtask.name || "Context Step";
+          const contextTitle =
+            targetContextSubtask.title ||
+            targetContextSubtask.name ||
+            "Context Step";
           return res.status(400).json({
             success: false,
             message: `Cannot approve or reject this task until the linked context step "${contextTitle}" is completed.`,
@@ -9954,7 +10012,6 @@ export const approveOrRejectTask = async (req, res) => {
               previousApproverDecision: "approved",
             },
           });
-
         } else {
           // ✅ All approved in sequence
           task.approvalStatus = "approved";
@@ -9976,48 +10033,66 @@ export const approveOrRejectTask = async (req, res) => {
         if (isSubtaskApproval && rejectionMode === "reinitiate") {
           // 🔁 RE-INITIATE CONTEXT SUBTASK
           let reinitiatedTitle = "Previous Context Step";
-          let targetSubtaskIdToUpdate = reinitiateSubtaskId || (task.contextTaskId ? task.contextTaskId.toString() : null);
+          let targetSubtaskIdToUpdate =
+            reinitiateSubtaskId ||
+            (task.contextTaskId ? task.contextTaskId.toString() : null);
 
           if (task.parentTaskId) {
             try {
               const parentTaskDoc = await Task.findById(task.parentTaskId);
-              if (parentTaskDoc && Array.isArray(parentTaskDoc.subtasks) && parentTaskDoc.subtasks.length > 0) {
+              if (
+                parentTaskDoc &&
+                Array.isArray(parentTaskDoc.subtasks) &&
+                parentTaskDoc.subtasks.length > 0
+              ) {
                 let targetStIndex = -1;
 
                 if (targetSubtaskIdToUpdate) {
                   targetStIndex = parentTaskDoc.subtasks.findIndex(
-                    (st) => (st._id || st.id)?.toString() === targetSubtaskIdToUpdate.toString()
+                    (st) =>
+                      (st._id || st.id)?.toString() ===
+                      targetSubtaskIdToUpdate.toString(),
                   );
                 }
 
                 // Fallback: If target subtask not found, pick preceding subtask
                 if (targetStIndex === -1) {
                   const currentStIndex = parentTaskDoc.subtasks.findIndex(
-                    (st) => (st._id || st.id)?.toString() === task._id.toString()
+                    (st) =>
+                      (st._id || st.id)?.toString() === task._id.toString(),
                   );
                   if (currentStIndex > 0) {
                     targetStIndex = currentStIndex - 1;
                   } else {
                     // Pick first non-approval subtask or first subtask
                     targetStIndex = parentTaskDoc.subtasks.findIndex(
-                      (st) => (st._id || st.id)?.toString() !== task._id.toString()
+                      (st) =>
+                        (st._id || st.id)?.toString() !== task._id.toString(),
                     );
                     if (targetStIndex === -1) targetStIndex = 0;
                   }
                 }
 
-                if (targetStIndex >= 0 && parentTaskDoc.subtasks[targetStIndex]) {
+                if (
+                  targetStIndex >= 0 &&
+                  parentTaskDoc.subtasks[targetStIndex]
+                ) {
                   const targetSt = parentTaskDoc.subtasks[targetStIndex];
                   targetSt.status = "IN_PROGRESS";
-                  reinitiatedTitle = targetSt.title || targetSt.name || "Context Subtask";
-                  targetSubtaskIdToUpdate = (targetSt._id || targetSt.id)?.toString();
+                  reinitiatedTitle =
+                    targetSt.title || targetSt.name || "Context Subtask";
+                  targetSubtaskIdToUpdate = (
+                    targetSt._id || targetSt.id
+                  )?.toString();
                   parentTaskDoc.markModified("subtasks");
                   await parentTaskDoc.save();
                 }
               }
 
               if (targetSubtaskIdToUpdate) {
-                await Task.findByIdAndUpdate(targetSubtaskIdToUpdate, { status: "IN_PROGRESS" });
+                await Task.findByIdAndUpdate(targetSubtaskIdToUpdate, {
+                  status: "IN_PROGRESS",
+                });
               }
             } catch (reinitErr) {
               console.error("Error re-initiating context subtask:", reinitErr);
@@ -10043,12 +10118,18 @@ export const approveOrRejectTask = async (req, res) => {
             if (targetSubtaskIdToUpdate) {
               const targetStDoc = await Task.findById(targetSubtaskIdToUpdate);
               if (targetStDoc) {
-                contextAssigneeId = targetStDoc.assignedTo || targetStDoc.createdBy;
+                contextAssigneeId =
+                  targetStDoc.assignedTo || targetStDoc.createdBy;
               }
             }
-            if (!contextAssigneeId && parentTaskDoc && Array.isArray(parentTaskDoc.subtasks)) {
+            if (
+              !contextAssigneeId &&
+              parentTaskDoc &&
+              Array.isArray(parentTaskDoc.subtasks)
+            ) {
               const matchSt = parentTaskDoc.subtasks.find(
-                (st) => (st._id || st.id)?.toString() === targetSubtaskIdToUpdate
+                (st) =>
+                  (st._id || st.id)?.toString() === targetSubtaskIdToUpdate,
               );
               if (matchSt) {
                 contextAssigneeId = matchSt.assignedTo || matchSt.createdBy;
@@ -10056,17 +10137,27 @@ export const approveOrRejectTask = async (req, res) => {
             }
 
             if (contextAssigneeId) {
-              const contextUserIdStr = typeof contextAssigneeId === "object" ? (contextAssigneeId._id || contextAssigneeId.id) : contextAssigneeId;
-              await createTaskNotification(TriggerEvent.TASK_UPDATED, parentTaskDoc || task, {
-                targetUserId: contextUserIdStr,
-                title: `Task Re-initiated: ${reinitiatedTitle}`,
-                message: `Approver ${approverName} re-initiated your task "${reinitiatedTitle}" for revision. Reason: "${comment || "Rejected for context step revision"}". Please fix and complete your task to resubmit for approval.`,
-                priority: NotificationPriority.HIGH,
-                channels: [ChannelType.IN_APP, ChannelType.EMAIL],
-              });
+              const contextUserIdStr =
+                typeof contextAssigneeId === "object"
+                  ? contextAssigneeId._id || contextAssigneeId.id
+                  : contextAssigneeId;
+              await createTaskNotification(
+                TriggerEvent.TASK_UPDATED,
+                parentTaskDoc || task,
+                {
+                  targetUserId: contextUserIdStr,
+                  title: `Task Re-initiated: ${reinitiatedTitle}`,
+                  message: `Approver ${approverName} re-initiated your task "${reinitiatedTitle}" for revision. Reason: "${comment || "Rejected for context step revision"}". Please fix and complete your task to resubmit for approval.`,
+                  priority: NotificationPriority.HIGH,
+                  channels: [ChannelType.IN_APP, ChannelType.EMAIL],
+                },
+              );
             }
           } catch (notifErr) {
-            console.error("Error sending re-initiation notification:", notifErr);
+            console.error(
+              "Error sending re-initiation notification:",
+              notifErr,
+            );
           }
 
           // Reset approval subtask for Cycle N+1
@@ -10093,7 +10184,8 @@ export const approveOrRejectTask = async (req, res) => {
             cycleNumber: currentCycleNum,
             status: "rejected",
             actionTaken: "terminate_process",
-            rejectionReason: comment || "Approval rejected - process terminated",
+            rejectionReason:
+              comment || "Approval rejected - process terminated",
             decidedBy: user.id,
             decidedByName: approverName,
             decidedAt: new Date(),
@@ -10132,10 +10224,13 @@ export const approveOrRejectTask = async (req, res) => {
                   status: { $nin: ["DONE", "completed", "DONE"] },
                   approvalStatus: { $ne: "approved" },
                 },
-                { $set: { status: "CANCELLED", progress: 100 } }
+                { $set: { status: "CANCELLED", progress: 100 } },
               );
             } catch (err) {
-              console.error("Error cancelling parent process & open subtasks:", err);
+              console.error(
+                "Error cancelling parent process & open subtasks:",
+                err,
+              );
             }
           }
         }
@@ -10170,47 +10265,65 @@ export const approveOrRejectTask = async (req, res) => {
         if (isSubtaskApproval && rejectionMode === "reinitiate") {
           // 🔁 RE-INITIATE CONTEXT SUBTASK
           let reinitiatedTitle = "Previous Context Step";
-          let targetSubtaskIdToUpdate = reinitiateSubtaskId || (task.contextTaskId ? task.contextTaskId.toString() : null);
+          let targetSubtaskIdToUpdate =
+            reinitiateSubtaskId ||
+            (task.contextTaskId ? task.contextTaskId.toString() : null);
 
           if (task.parentTaskId) {
             try {
               const parentTaskDoc = await Task.findById(task.parentTaskId);
-              if (parentTaskDoc && Array.isArray(parentTaskDoc.subtasks) && parentTaskDoc.subtasks.length > 0) {
+              if (
+                parentTaskDoc &&
+                Array.isArray(parentTaskDoc.subtasks) &&
+                parentTaskDoc.subtasks.length > 0
+              ) {
                 let targetStIndex = -1;
 
                 if (targetSubtaskIdToUpdate) {
                   targetStIndex = parentTaskDoc.subtasks.findIndex(
-                    (st) => (st._id || st.id)?.toString() === targetSubtaskIdToUpdate.toString()
+                    (st) =>
+                      (st._id || st.id)?.toString() ===
+                      targetSubtaskIdToUpdate.toString(),
                   );
                 }
 
                 // Fallback: If target subtask not found, pick preceding subtask
                 if (targetStIndex === -1) {
                   const currentStIndex = parentTaskDoc.subtasks.findIndex(
-                    (st) => (st._id || st.id)?.toString() === task._id.toString()
+                    (st) =>
+                      (st._id || st.id)?.toString() === task._id.toString(),
                   );
                   if (currentStIndex > 0) {
                     targetStIndex = currentStIndex - 1;
                   } else {
                     targetStIndex = parentTaskDoc.subtasks.findIndex(
-                      (st) => (st._id || st.id)?.toString() !== task._id.toString()
+                      (st) =>
+                        (st._id || st.id)?.toString() !== task._id.toString(),
                     );
                     if (targetStIndex === -1) targetStIndex = 0;
                   }
                 }
 
-                if (targetStIndex >= 0 && parentTaskDoc.subtasks[targetStIndex]) {
+                if (
+                  targetStIndex >= 0 &&
+                  parentTaskDoc.subtasks[targetStIndex]
+                ) {
                   const targetSt = parentTaskDoc.subtasks[targetStIndex];
                   targetSt.status = "IN_PROGRESS";
-                  reinitiatedTitle = targetSt.title || targetSt.name || "Context Subtask";
-                  targetSubtaskIdToUpdate = (targetSt._id || targetSt.id)?.toString();
+                  reinitiatedTitle =
+                    targetSt.title || targetSt.name || "Context Subtask";
+                  targetSubtaskIdToUpdate = (
+                    targetSt._id || targetSt.id
+                  )?.toString();
                   parentTaskDoc.markModified("subtasks");
                   await parentTaskDoc.save();
                 }
               }
 
               if (targetSubtaskIdToUpdate) {
-                await Task.findByIdAndUpdate(targetSubtaskIdToUpdate, { status: "IN_PROGRESS" });
+                await Task.findByIdAndUpdate(targetSubtaskIdToUpdate, {
+                  status: "IN_PROGRESS",
+                });
               }
             } catch (reinitErr) {
               console.error("Error re-initiating context subtask:", reinitErr);
@@ -10236,12 +10349,18 @@ export const approveOrRejectTask = async (req, res) => {
             if (targetSubtaskIdToUpdate) {
               const targetStDoc = await Task.findById(targetSubtaskIdToUpdate);
               if (targetStDoc) {
-                contextAssigneeId = targetStDoc.assignedTo || targetStDoc.createdBy;
+                contextAssigneeId =
+                  targetStDoc.assignedTo || targetStDoc.createdBy;
               }
             }
-            if (!contextAssigneeId && parentTaskDoc && Array.isArray(parentTaskDoc.subtasks)) {
+            if (
+              !contextAssigneeId &&
+              parentTaskDoc &&
+              Array.isArray(parentTaskDoc.subtasks)
+            ) {
               const matchSt = parentTaskDoc.subtasks.find(
-                (st) => (st._id || st.id)?.toString() === targetSubtaskIdToUpdate
+                (st) =>
+                  (st._id || st.id)?.toString() === targetSubtaskIdToUpdate,
               );
               if (matchSt) {
                 contextAssigneeId = matchSt.assignedTo || matchSt.createdBy;
@@ -10249,17 +10368,27 @@ export const approveOrRejectTask = async (req, res) => {
             }
 
             if (contextAssigneeId) {
-              const contextUserIdStr = typeof contextAssigneeId === "object" ? (contextAssigneeId._id || contextAssigneeId.id) : contextAssigneeId;
-              await createTaskNotification(TriggerEvent.TASK_UPDATED, parentTaskDoc || task, {
-                targetUserId: contextUserIdStr,
-                title: `Task Re-initiated: ${reinitiatedTitle}`,
-                message: `Approver ${approverName} re-initiated your task "${reinitiatedTitle}" for revision. Reason: "${comment || "Rejected for context step revision"}". Please fix and complete your task to resubmit for approval.`,
-                priority: NotificationPriority.HIGH,
-                channels: [ChannelType.IN_APP, ChannelType.EMAIL],
-              });
+              const contextUserIdStr =
+                typeof contextAssigneeId === "object"
+                  ? contextAssigneeId._id || contextAssigneeId.id
+                  : contextAssigneeId;
+              await createTaskNotification(
+                TriggerEvent.TASK_UPDATED,
+                parentTaskDoc || task,
+                {
+                  targetUserId: contextUserIdStr,
+                  title: `Task Re-initiated: ${reinitiatedTitle}`,
+                  message: `Approver ${approverName} re-initiated your task "${reinitiatedTitle}" for revision. Reason: "${comment || "Rejected for context step revision"}". Please fix and complete your task to resubmit for approval.`,
+                  priority: NotificationPriority.HIGH,
+                  channels: [ChannelType.IN_APP, ChannelType.EMAIL],
+                },
+              );
             }
           } catch (notifErr) {
-            console.error("Error sending re-initiation notification:", notifErr);
+            console.error(
+              "Error sending re-initiation notification:",
+              notifErr,
+            );
           }
 
           // Reset approval subtask for Cycle N+1
@@ -10278,7 +10407,8 @@ export const approveOrRejectTask = async (req, res) => {
             cycleNumber: currentCycleNum,
             status: "rejected",
             actionTaken: "terminate_process",
-            rejectionReason: comment || "Approval rejected - process terminated",
+            rejectionReason:
+              comment || "Approval rejected - process terminated",
             decidedBy: user.id,
             decidedByName: approverName,
             decidedAt: new Date(),
@@ -10317,17 +10447,23 @@ export const approveOrRejectTask = async (req, res) => {
                   status: { $nin: ["DONE", "completed", "DONE"] },
                   approvalStatus: { $ne: "approved" },
                 },
-                { $set: { status: "CANCELLED", progress: 100 } }
+                { $set: { status: "CANCELLED", progress: 100 } },
               );
             } catch (err) {
-              console.error("Error cancelling parent process & open subtasks:", err);
+              console.error(
+                "Error cancelling parent process & open subtasks:",
+                err,
+              );
             }
           }
         }
       }
     }
 
-    if (task.approvalStatus === "approved" || task.approvalStatus === "rejected") {
+    if (
+      task.approvalStatus === "approved" ||
+      task.approvalStatus === "rejected"
+    ) {
       task.progress = 100;
     }
 
@@ -10345,8 +10481,14 @@ export const approveOrRejectTask = async (req, res) => {
             parentTask.subtasks[stIndex].status = task.status;
             parentTask.subtasks[stIndex].approvalStatus = task.approvalStatus;
             parentTask.subtasks[stIndex].progress =
-              task.approvalStatus === "approved" || task.approvalStatus === "rejected" || task.status === "DONE" || task.status === "CANCELLED" ? 100 : (task.progress || 0);
-            parentTask.subtasks[stIndex].approvalDecisions = task.approvalDecisions;
+              task.approvalStatus === "approved" ||
+              task.approvalStatus === "rejected" ||
+              task.status === "DONE" ||
+              task.status === "CANCELLED"
+                ? 100
+                : task.progress || 0;
+            parentTask.subtasks[stIndex].approvalDecisions =
+              task.approvalDecisions;
             parentTask.subtasks[stIndex].approverOrder = task.approverOrder;
             parentTask.subtasks[stIndex].currentCycle = task.currentCycle;
             parentTask.subtasks[stIndex].approvalCycles = task.approvalCycles;
@@ -10354,7 +10496,10 @@ export const approveOrRejectTask = async (req, res) => {
             await parentTask.save();
           }
         }
-        await recalculateParentTaskStatusAndProgress(task.parentTaskId, user.id);
+        await recalculateParentTaskStatusAndProgress(
+          task.parentTaskId,
+          user.id,
+        );
       } catch (subtaskSyncError) {
         console.error(
           "Error syncing approval subtask with parent task:",
@@ -10405,9 +10550,10 @@ export const approveOrRejectTask = async (req, res) => {
           }
         }
       } else if (action === "reject") {
-        const lastCycle = Array.isArray(task.approvalCycles) && task.approvalCycles.length > 0
-          ? task.approvalCycles[task.approvalCycles.length - 1]
-          : null;
+        const lastCycle =
+          Array.isArray(task.approvalCycles) && task.approvalCycles.length > 0
+            ? task.approvalCycles[task.approvalCycles.length - 1]
+            : null;
 
         const isTermination =
           rejectionMode === "terminate" ||
@@ -10420,7 +10566,7 @@ export const approveOrRejectTask = async (req, res) => {
 
           const addUserId = (uId) => {
             if (!uId) return;
-            const strId = typeof uId === "object" ? (uId._id || uId.id) : uId;
+            const strId = typeof uId === "object" ? uId._id || uId.id : uId;
             if (strId && strId.toString() !== user.id.toString()) {
               recipients.add(strId.toString());
             }
@@ -10444,7 +10590,10 @@ export const approveOrRejectTask = async (req, res) => {
                 }
               }
             } catch (pErr) {
-              console.error("Error fetching parent task for termination notification:", pErr);
+              console.error(
+                "Error fetching parent task for termination notification:",
+                pErr,
+              );
             }
           }
 
@@ -10471,10 +10620,16 @@ export const approveOrRejectTask = async (req, res) => {
           const reinitMessage = `Approver ${approverName} sent task "${task.title}" back for revision. Reason: "${comment || "Context step revision required"}".`;
 
           const recipients = new Set();
-          if (task.createdBy && task.createdBy.toString() !== user.id.toString()) {
+          if (
+            task.createdBy &&
+            task.createdBy.toString() !== user.id.toString()
+          ) {
             recipients.add(task.createdBy.toString());
           }
-          if (task.assignedTo && task.assignedTo.toString() !== user.id.toString()) {
+          if (
+            task.assignedTo &&
+            task.assignedTo.toString() !== user.id.toString()
+          ) {
             recipients.add(task.assignedTo.toString());
           }
 
@@ -10554,24 +10709,15 @@ export const getTasksByType = async (req, res) => {
     // Type-specific filter
     if (type === "approval") {
       conditions.push({
-        $or: [
-          { taskType: "approval" },
-          { isApprovalTask: true },
-        ],
+        $or: [{ taskType: "approval" }, { isApprovalTask: true }],
       });
     } else if (type === "milestone") {
       conditions.push({
-        $or: [
-          { taskType: "milestone" },
-          { isMilestone: true },
-        ],
+        $or: [{ taskType: "milestone" }, { isMilestone: true }],
       });
     } else if (type === "recurring") {
       conditions.push({
-        $or: [
-          { taskType: "recurring" },
-          { isRecurring: true },
-        ],
+        $or: [{ taskType: "recurring" }, { isRecurring: true }],
       });
     } else if (type) {
       conditions.push({ taskType: type });
@@ -10583,7 +10729,10 @@ export const getTasksByType = async (req, res) => {
         conditions.push({ organization: user.organizationId });
       }
     } else if (userRoles.includes("manager")) {
-      const teamMemberIds = await getManagerSubordinateIds(user.id, user.organizationId);
+      const teamMemberIds = await getManagerSubordinateIds(
+        user.id,
+        user.organizationId,
+      );
       const allTeamIds = [user.id, ...(teamMemberIds || [])];
 
       conditions.push({
@@ -10627,10 +10776,13 @@ export const getTasksByType = async (req, res) => {
     if (status) conditions.push({ status });
     if (assignee) conditions.push({ assignedTo: assignee });
     if (priority) conditions.push({ priority });
-    if (category) conditions.push({ category: { $regex: category, $options: "i" } });
+    if (category)
+      conditions.push({ category: { $regex: category, $options: "i" } });
 
     if (startDate && endDate) {
-      conditions.push({ dueDate: { $gte: new Date(startDate), $lte: new Date(endDate) } });
+      conditions.push({
+        dueDate: { $gte: new Date(startDate), $lte: new Date(endDate) },
+      });
     } else if (startDate) {
       conditions.push({ dueDate: { $gte: new Date(startDate) } });
     } else if (endDate) {
@@ -10647,7 +10799,8 @@ export const getTasksByType = async (req, res) => {
       });
     }
 
-    const filter = conditions.length > 1 ? { $and: conditions } : conditions[0] || {};
+    const filter =
+      conditions.length > 1 ? { $and: conditions } : conditions[0] || {};
 
     // -----------------------
     // FETCH TASKS
@@ -10712,7 +10865,10 @@ export const getTasksByType = async (req, res) => {
     const allApproverIds = new Set();
     if (tasks && tasks.length > 0) {
       for (let task of tasks) {
-        if ((task.isApprovalTask || task.taskType === "approval") && Array.isArray(task.approvers)) {
+        if (
+          (task.isApprovalTask || task.taskType === "approval") &&
+          Array.isArray(task.approvers)
+        ) {
           task.approvers.forEach((id) => {
             const approverStr = getApproverIdStr(id);
             if (approverStr && approverStr !== "[object Object]") {
@@ -10806,7 +10962,10 @@ export const getTasksByType = async (req, res) => {
 
     let subordinateIds = [];
     if (userRoles.includes("manager")) {
-      subordinateIds = await getManagerSubordinateIds(user.id, user.organizationId);
+      subordinateIds = await getManagerSubordinateIds(
+        user.id,
+        user.organizationId,
+      );
     }
 
     if (tasks && tasks.length > 0) {
@@ -10817,7 +10976,7 @@ export const getTasksByType = async (req, res) => {
             task.subtasks,
             user,
             subordinateIds,
-            userRoles
+            userRoles,
           );
         }
 
@@ -10838,31 +10997,37 @@ export const getTasksByType = async (req, res) => {
             task.milestoneData = {};
           }
           task.milestoneData.linkedTaskIds = populatedLinkedTasks;
-
         }
 
         // ✅ Populate approvers for approval tasks
-        if ((task.isApprovalTask || task.taskType === "approval") && Array.isArray(task.approvers)) {
+        if (
+          (task.isApprovalTask || task.taskType === "approval") &&
+          Array.isArray(task.approvers)
+        ) {
           const populatedApprovers = task.approvers
             .map((approverItem) => {
               const approverId = getApproverIdStr(approverItem);
               if (!approverId) return null;
 
               const fetchedData = approversMap[approverId];
-              const approverData = fetchedData || (typeof approverItem === "object"
-                ? {
-                    _id: approverItem._id || approverItem.id,
-                    id: approverItem.id || approverItem._id,
-                    firstName: approverItem.firstName || "",
-                    lastName: approverItem.lastName || "",
-                    email: approverItem.email || "",
-                    role: Array.isArray(approverItem.role) ? approverItem.role : [approverItem.role || "employee"],
-                    department: approverItem.department || null,
-                    designation: approverItem.designation || null,
-                    roles: approverItem.roles || [],
-                    avatar: approverItem.avatar || null,
-                  }
-                : null);
+              const approverData =
+                fetchedData ||
+                (typeof approverItem === "object"
+                  ? {
+                      _id: approverItem._id || approverItem.id,
+                      id: approverItem.id || approverItem._id,
+                      firstName: approverItem.firstName || "",
+                      lastName: approverItem.lastName || "",
+                      email: approverItem.email || "",
+                      role: Array.isArray(approverItem.role)
+                        ? approverItem.role
+                        : [approverItem.role || "employee"],
+                      department: approverItem.department || null,
+                      designation: approverItem.designation || null,
+                      roles: approverItem.roles || [],
+                      avatar: approverItem.avatar || null,
+                    }
+                  : null);
 
               if (!approverData) return null;
 
@@ -10916,7 +11081,13 @@ export const getTasksByType = async (req, res) => {
 
         taskCreatedByRoles.forEach((r) => {
           if (groupedTasks[r]) {
-            if (!groupedTasks[r].some((t) => (t._id || t.id)?.toString() === (task._id || task.id)?.toString())) {
+            if (
+              !groupedTasks[r].some(
+                (t) =>
+                  (t._id || t.id)?.toString() ===
+                  (task._id || task.id)?.toString(),
+              )
+            ) {
               groupedTasks[r].push(task);
             }
           }
@@ -10990,7 +11161,10 @@ export const getMyTasks = async (req, res) => {
     // ✅ subordinates fetch karo (subordinates + managerId + OrganizationHierarchy)
     let teamMemberIds = [];
     if (userRoles.includes("manager")) {
-      const subordinateIds = await getManagerSubordinateIds(user.id, user.organizationId);
+      const subordinateIds = await getManagerSubordinateIds(
+        user.id,
+        user.organizationId,
+      );
       if (subordinateIds.length > 0) {
         teamMemberIds = subordinateIds;
       }
@@ -11025,9 +11199,19 @@ export const getMyTasks = async (req, res) => {
     if (status && status !== "all") {
       const sUpper = status.toUpperCase();
       if (["INPROGRESS", "IN_PROGRESS", "DOING"].includes(sUpper)) {
-        filter.status = { $in: ["INPROGRESS", "IN_PROGRESS", "inprogress", "in_progress", "DOING"] };
+        filter.status = {
+          $in: [
+            "INPROGRESS",
+            "IN_PROGRESS",
+            "inprogress",
+            "in_progress",
+            "DOING",
+          ],
+        };
       } else if (["CANCELLED", "CANCELED"].includes(sUpper)) {
-        filter.status = { $in: ["CANCELLED", "CANCELED", "cancelled", "canceled"] };
+        filter.status = {
+          $in: ["CANCELLED", "CANCELED", "cancelled", "canceled"],
+        };
       } else if (["DONE", "COMPLETED"].includes(sUpper)) {
         filter.status = { $in: ["DONE", "COMPLETED", "done", "completed"] };
       } else {
@@ -11056,7 +11240,9 @@ export const getMyTasks = async (req, res) => {
       { approvers: { $in: userOrTeamIds } },
     ];
 
-    const subtaskDocs = await Task.find(subtaskQuery).select("parentTaskId").lean();
+    const subtaskDocs = await Task.find(subtaskQuery)
+      .select("parentTaskId")
+      .lean();
     const parentTaskIdsFromSubtasks = subtaskDocs
       .map((s) => s.parentTaskId?.toString())
       .filter(Boolean);
@@ -11067,12 +11253,15 @@ export const getMyTasks = async (req, res) => {
         filter.organization = user.organizationId;
       }
     } else if (userRoles.includes("manager")) {
-      // Manager sees own tasks + direct subordinates' tasks only
+      // Manager sees own tasks + direct subordinates' tasks only (including via subtasks)
       const allTeamIds = [user.id, ...(teamMemberIds || [])];
       filter.$or = [
         { assignedTo: { $in: allTeamIds } },
         { approvers: { $in: allTeamIds } },
         { collaborators: { $in: allTeamIds } },
+        ...(parentTaskIdsFromSubtasks.length > 0
+          ? [{ _id: { $in: parentTaskIdsFromSubtasks } }]
+          : []),
         {
           $and: [
             { createdBy: { $in: allTeamIds } },
@@ -11141,7 +11330,6 @@ export const getMyTasks = async (req, res) => {
       page: 1,
     });
 
-
     const allTasksWithSubtasks = [];
 
     for (const task of allTasksFromDB) {
@@ -11174,7 +11362,7 @@ export const getMyTasks = async (req, res) => {
         user,
         teamMemberIds,
         userRoles,
-        activeRole
+        activeRole,
       );
 
       const taskWithSubtasks = {
@@ -11212,11 +11400,17 @@ export const getMyTasks = async (req, res) => {
         const isUserAssignee = taskAssigneeId === user.id.toString();
         const isUserCreator = taskCreatorId === user.id.toString();
         const isUserApprover = (task.approvers || []).some((app) => {
-          const appStr = typeof app === "object" ? (app._id?.toString() || app.id?.toString()) : app?.toString();
+          const appStr =
+            typeof app === "object"
+              ? app._id?.toString() || app.id?.toString()
+              : app?.toString();
           return appStr === user.id.toString();
         });
         const isUserCollaborator = (task.collaborators || []).some((collab) => {
-          const collabStr = typeof collab === "object" ? (collab._id?.toString() || collab.id?.toString()) : collab?.toString();
+          const collabStr =
+            typeof collab === "object"
+              ? collab._id?.toString() || collab.id?.toString()
+              : collab?.toString();
           return collabStr === user.id.toString();
         });
         const hasAssignedSubtask = visibleSubtasks.length > 0;
@@ -11244,7 +11438,12 @@ export const getMyTasks = async (req, res) => {
         } else if (activeRole === "employee") {
           if (isUserCreator) {
             isVisibleForActiveRole = taskCreatedByRoles.includes("employee");
-          } else if (isUserAssignee || isUserApprover || isUserCollaborator || hasAssignedSubtask) {
+          } else if (
+            isUserAssignee ||
+            isUserApprover ||
+            isUserCollaborator ||
+            hasAssignedSubtask
+          ) {
             isVisibleForActiveRole = true;
           } else {
             isVisibleForActiveRole = false;
@@ -11252,7 +11451,12 @@ export const getMyTasks = async (req, res) => {
         } else {
           if (isUserCreator) {
             isVisibleForActiveRole = taskCreatedByRoles.includes(activeRole);
-          } else if (isUserAssignee || isUserApprover || isUserCollaborator || hasAssignedSubtask) {
+          } else if (
+            isUserAssignee ||
+            isUserApprover ||
+            isUserCollaborator ||
+            hasAssignedSubtask
+          ) {
             isVisibleForActiveRole =
               activeRole === "employee" || activeRole === "manager";
           } else {
@@ -11266,7 +11470,6 @@ export const getMyTasks = async (req, res) => {
       }
     }
 
-
     // Pagination on filtered results
     const totalFilteredTasks = allTasksWithSubtasks.length;
     const totalPages = Math.ceil(totalFilteredTasks / parseInt(limit));
@@ -11276,7 +11479,6 @@ export const getMyTasks = async (req, res) => {
 
     const hasNext = parseInt(page) < totalPages;
     const hasPrev = parseInt(page) > 1;
-
 
     res.json({
       success: true,
@@ -11310,7 +11512,6 @@ export const snoozeTask = async (req, res) => {
     const { snoozeUntil, reason } = req.body;
     const user = req.user;
 
-
     // Validate required fields
     if (!snoozeUntil) {
       return res.status(400).json({
@@ -11335,7 +11536,6 @@ export const snoozeTask = async (req, res) => {
         message: "Task not found",
       });
     }
-
 
     // ❌ VALIDATION 1: Approval tasks CANNOT be snoozed (Document Rule)
     if (task.isApprovalTask || task.taskType === "approval") {
@@ -11419,7 +11619,6 @@ export const snoozeTask = async (req, res) => {
       else if (isAdmin && userOrgId && taskOrgId && userOrgId === taskOrgId) {
         hasPermission = true;
       }
-
     }
 
     if (!hasPermission) {
@@ -11474,7 +11673,6 @@ export const snoozeTask = async (req, res) => {
         });
       }
     }
-
 
     res.json({
       success: true,
@@ -11605,7 +11803,6 @@ export const unsnoozeTask = async (req, res) => {
       }
     }
 
-
     res.json({
       success: true,
       message: `Task unsnoozed successfully. Task will reappear in My Tasks Dashboard.`,
@@ -11635,7 +11832,6 @@ export const markTaskAsRisk = async (req, res) => {
         message: "Task not found",
       });
     }
-
 
     // ❌ VALIDATION 1: Cannot mark completed or cancelled tasks as risk
     const invalidStatuses = ["DONE", "CANCELLED"];
@@ -11701,7 +11897,6 @@ export const markTaskAsRisk = async (req, res) => {
 
     // Allow if user is assignee, creator, collaborator, or admin
     const hasPermission = isAssignee || isCreator || isCollaborator || isAdmin;
-
 
     if (!hasPermission) {
       return res.status(403).json({
@@ -11892,7 +12087,6 @@ export const unmarkTaskAsRisk = async (req, res) => {
 
     const hasPermission = isAssignee || isCreator || isCollaborator || isAdmin;
 
-
     if (!hasPermission) {
       return res.status(403).json({
         success: false,
@@ -12019,7 +12213,6 @@ export const quickMarkAsDone = async (req, res) => {
     // Allow if user is assignee, creator, collaborator, or admin
     const hasPermission = isAssignee || isCreator || isCollaborator || isAdmin;
 
-
     if (!hasPermission) {
       return res.status(403).json({
         success: false,
@@ -12109,7 +12302,7 @@ export const quickMarkAsDone = async (req, res) => {
 
     // 🔗 Trigger Linked Task Engine auto-initiate if completed
     await LinkedTaskService.onTaskCompleted(taskId).catch((err) =>
-      console.error("❌ Auto-initiate failed in quickMarkAsDone:", err.message)
+      console.error("❌ Auto-initiate failed in quickMarkAsDone:", err.message),
     );
 
     // Recalculate counters for current assignee
@@ -12246,7 +12439,6 @@ export const getTaskAttachments = async (req, res) => {
     const { taskId } = req.params;
     const user = req.user;
 
-
     // Find the task
     const task = await Task.findById(taskId);
 
@@ -12256,7 +12448,6 @@ export const getTaskAttachments = async (req, res) => {
         message: "Task not found",
       });
     }
-
 
     // Check permission - user should have access to the task
     const hasPermission = checkCommentPermission(user, task);
@@ -12302,7 +12493,6 @@ export const getTaskAttachments = async (req, res) => {
           })
       : [];
 
-
     return res.status(200).json({
       success: true,
       message: "Task attachments retrieved successfully",
@@ -12330,7 +12520,6 @@ export const addTaskAttachments = async (req, res) => {
     const user = req.user;
     const files = req.files; // multer will provide uploaded files
 
-
     // Validate files
     if (!files || files.length === 0) {
       return res.status(400).json({
@@ -12349,7 +12538,6 @@ export const addTaskAttachments = async (req, res) => {
       });
     }
 
-
     // Check permission - user should have access to the task
     const hasPermission = checkCommentPermission(user, task);
 
@@ -12360,19 +12548,36 @@ export const addTaskAttachments = async (req, res) => {
       });
     }
 
-    // Prepare new attachments
-    const newAttachments = files.map((file) => ({
-      originalName: file.originalname,
-      filename: file.filename,
-      path: file.path,
-      size: file.size,
-      mimetype: file.mimetype,
-      url: `/uploads/task-attachments/${file.filename}`,
-      uploadedBy: user.id,
-      uploadedAt: new Date(),
-      version: 1,
-      deleted: false,
-    }));
+    // Prepare new attachments through managed storage pipeline
+    let newAttachments = [];
+    try {
+      const uploaded = await persistMulterFilesForUser({
+        req,
+        files,
+        userId: user.id,
+        organizationId: task.organization || user.organizationId || null,
+        taskId,
+        sourceType: FileSourceType.TASK_ATTACHMENT,
+        scope: "tasks",
+        originalLocation: `task:${task.title || taskId}`,
+      });
+      newAttachments = uploaded.map(({ storedFile }) => ({
+        originalName: storedFile.originalName,
+        filename: storedFile.storedFilename,
+        path: storedFile.storageKey,
+        size: storedFile.sizeBytes,
+        mimetype: storedFile.mimeType,
+        url: `/api/storage/files/${storedFile._id}/download`,
+        storedFileId: storedFile._id,
+        uploadedBy: user.id,
+        uploadedAt: new Date(),
+        version: 1,
+        deleted: false,
+      }));
+    } catch (uploadErr) {
+      if (handleStorageUploadError(res, uploadErr)) return;
+      throw uploadErr;
+    }
 
     // Add attachments to task
     if (!task.attachments) {
@@ -12382,7 +12587,6 @@ export const addTaskAttachments = async (req, res) => {
 
     // Save the task
     await task.save();
-
 
     // 🎯 Track Activity - File Attached
     try {
@@ -12499,7 +12703,6 @@ export const deleteTaskAttachment = async (req, res) => {
     const { taskId, attachmentId } = req.params;
     const user = req.user;
 
-
     // Find the task
     const task = await Task.findById(taskId);
 
@@ -12543,6 +12746,25 @@ export const deleteTaskAttachment = async (req, res) => {
     // Save the task
     await task.save();
 
+    // Move matching StoredFile to Recycle Bin (retains quota during retention)
+    try {
+      const storedFile = await StoredFile.findOne({
+        $or: [
+          ...(attachment.storedFileId ? [{ _id: attachment.storedFileId }] : []),
+          ...(attachment.path ? [{ storageKey: attachment.path }] : []),
+        ],
+        status: FileStatus.ACTIVE,
+      });
+      if (storedFile) {
+        await softDeleteStoredFile({
+          storedFile,
+          actorUserId: user.id,
+          reason: "Task attachment deleted",
+        });
+      }
+    } catch (rbErr) {
+      console.warn("Could not sync deleted attachment to Recycle Bin:", rbErr.message);
+    }
 
     // 🎯 Track Activity - File Deleted
     try {
@@ -12587,7 +12809,6 @@ export const debugActivities = async (req, res) => {
     const { taskId } = req.params;
     const user = req.user;
 
-
     // Get task to verify it exists
     const task = await storage.getTaskById(taskId, user.organizationId);
     if (!task) {
@@ -12602,7 +12823,6 @@ export const debugActivities = async (req, res) => {
       taskId,
       user.organizationId,
     );
-
 
     res.json({
       success: true,
@@ -12716,7 +12936,6 @@ async function calculateMilestoneProgress(milestone) {
         milestone.completedDate = null;
       }
     }
-
   } catch (error) {
     console.error("❌ [CALCULATE PROGRESS] Error:", error);
     milestone.progress = 0;
@@ -12750,7 +12969,6 @@ export async function updateMilestoneProgressOnTaskChange(taskId) {
     await calculateMilestoneProgress(milestone);
     await milestone.save();
 
-
     // Log activity
     try {
       await ActivityHelper.logActivity({
@@ -12781,7 +12999,6 @@ export async function updateMilestoneProgressOnTaskChange(taskId) {
  */
 export const getOverdueTasks = async (req, res) => {
   try {
-
     if (!req.user) {
       return res.status(401).json({
         success: false,
@@ -12798,7 +13015,6 @@ export const getOverdueTasks = async (req, res) => {
       });
     }
     const { search, priority, category } = req.query;
-
 
     // Build query filter
     const now = new Date();
@@ -12830,7 +13046,6 @@ export const getOverdueTasks = async (req, res) => {
       ];
     }
 
-
     // Fetch overdue tasks
     const tasks = await Task.find(queryFilter)
       .select(
@@ -12839,7 +13054,6 @@ export const getOverdueTasks = async (req, res) => {
       .populate("assignedTo", "firstName lastName email")
       .sort({ dueDate: 1 }) // Oldest overdue first
       .lean();
-
 
     // Calculate days overdue for each task
     const tasksWithOverdueDays = tasks.map((task) => ({
@@ -12935,10 +13149,8 @@ export const getOverdueTaskStats = async (req, res) => {
  */
 export const getAvailableTasksForLinking = async (req, res) => {
   try {
-
     const user = req.user;
     const { excludeTaskIds, milestoneRole, includeSubtasks = true } = req.query;
-
 
     // Parse excluded task IDs (tasks already linked to this milestone)
     const excludeIds = excludeTaskIds
@@ -12987,7 +13199,6 @@ export const getAvailableTasksForLinking = async (req, res) => {
       parentTaskQuery._id = { $nin: excludeIds };
     }
 
-
     // ═════════════════════════════════════════════════════════════════
     // STEP 1: Fetch parent tasks
     // ═════════════════════════════════════════════════════════════════
@@ -13001,7 +13212,6 @@ export const getAvailableTasksForLinking = async (req, res) => {
       .limit(100) // Limit for performance
       .lean();
 
-
     // ═════════════════════════════════════════════════════════════════
     // STEP 2: Fetch subtasks for each parent task (if includeSubtasks = true)
     // ═════════════════════════════════════════════════════════════════
@@ -13009,7 +13219,6 @@ export const getAvailableTasksForLinking = async (req, res) => {
     let subtasksByParentId = {};
 
     if (includeSubtasks === "true" || includeSubtasks === true) {
-
       // Fetch all subtasks that belong to the parent tasks we found
       const parentTaskIds = parentTasks.map((t) => t._id.toString());
 
@@ -13035,7 +13244,6 @@ export const getAvailableTasksForLinking = async (req, res) => {
         subtaskQuery.createdByRole = milestoneRole;
       }
 
-
       allSubtasks = await Task.find(subtaskQuery)
         .select(
           "_id parentTaskId title description status priority dueDate assignedTo createdBy createdByRole taskType mainTaskType createdAt",
@@ -13043,7 +13251,6 @@ export const getAvailableTasksForLinking = async (req, res) => {
         .populate("assignedTo", "firstName lastName email")
         .populate("createdBy", "firstName lastName email")
         .lean();
-
 
       // Group subtasks by parentTaskId for easy lookup
       allSubtasks.forEach((subtask) => {
@@ -13146,7 +13353,6 @@ export const getAvailableTasksForLinking = async (req, res) => {
  */
 export const linkTaskToMilestone = async (req, res) => {
   try {
-
     const milestoneId = req.params.id;
     const { taskId, taskIds } = req.body;
     const user = req.user;
@@ -13314,7 +13520,6 @@ export const linkTaskToMilestone = async (req, res) => {
     // Calculate milestone progress
     await calculateMilestoneProgress(milestone);
 
-
     res.status(200).json({
       success: true,
       message: `Successfully linked ${results.success.length} tasks`,
@@ -13345,7 +13550,6 @@ export const linkTaskToMilestone = async (req, res) => {
  */
 export const unlinkTaskFromMilestone = async (req, res) => {
   try {
-
     const milestoneId = req.params.id;
     const taskId = req.params.taskId;
     const user = req.user;
@@ -13427,7 +13631,6 @@ export const unlinkTaskFromMilestone = async (req, res) => {
       console.error("❌ [UNLINK TASK] Activity logging failed:", activityError);
     }
 
-
     res.status(200).json({
       success: true,
       message: "Task unlinked from milestone successfully",
@@ -13473,7 +13676,9 @@ export const getMilestoneLinkedTasks = async (req, res) => {
     const linkedIdsFromMilestone = Array.isArray(milestone.linkedTasks)
       ? milestone.linkedTasks
       : [];
-    const linkedIdsFromData = Array.isArray(milestone.milestoneData?.linkedTaskIds)
+    const linkedIdsFromData = Array.isArray(
+      milestone.milestoneData?.linkedTaskIds,
+    )
       ? milestone.milestoneData.linkedTaskIds
       : [];
 
@@ -13490,7 +13695,9 @@ export const getMilestoneLinkedTasks = async (req, res) => {
       ],
       is_deleted: { $ne: true },
     })
-      .select("title description status priority dueDate assignedTo createdBy completedDate")
+      .select(
+        "title description status priority dueDate assignedTo createdBy completedDate",
+      )
       .populate("assignedTo", "firstName lastName email")
       .populate("createdBy", "firstName lastName email")
       .lean();
@@ -13516,14 +13723,18 @@ export const getMilestoneLinkedTasks = async (req, res) => {
           assignedTo: task.assignedTo
             ? {
                 _id: task.assignedTo._id,
-                name: `${task.assignedTo.firstName || ""} ${task.assignedTo.lastName || ""}`.trim() || task.assignedTo.email,
+                name:
+                  `${task.assignedTo.firstName || ""} ${task.assignedTo.lastName || ""}`.trim() ||
+                  task.assignedTo.email,
                 email: task.assignedTo.email,
               }
             : null,
           createdBy: task.createdBy
             ? {
                 _id: task.createdBy._id,
-                name: `${task.createdBy.firstName || ""} ${task.createdBy.lastName || ""}`.trim() || task.createdBy.email,
+                name:
+                  `${task.createdBy.firstName || ""} ${task.createdBy.lastName || ""}`.trim() ||
+                  task.createdBy.email,
               }
             : null,
         })),
@@ -13673,7 +13884,6 @@ export const createDueDateNotifications = async () => {
         }
       }
     }
-
 
     return {
       success: true,

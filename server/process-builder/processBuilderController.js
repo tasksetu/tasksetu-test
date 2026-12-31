@@ -748,7 +748,18 @@ export const startProcessInstance = async (req, res) => {
         }
       }
 
-      if (stepTaskType === "email" || step.emailSubject || step.emailBody || step.emailConfig) {
+      const hasEmailCfg = Boolean(
+        step.emailConfig &&
+          (step.emailConfig.subject ||
+            step.emailConfig.body ||
+            (Array.isArray(step.emailConfig.recipients) &&
+              step.emailConfig.recipients.length > 0) ||
+            (Array.isArray(step.emailConfig.variables) &&
+              step.emailConfig.variables.length > 0) ||
+            step.emailConfig.attachedFormId),
+      );
+
+      if (stepTaskType === "email" || step.emailSubject || step.emailBody || hasEmailCfg) {
         subtaskData.taskType = "email";
         subtaskData.subtaskType = "email";
         const eCfg = step.emailConfig || {};
@@ -766,6 +777,8 @@ export const startProcessInstance = async (req, res) => {
         };
         subtaskData.emailSubject = subtaskData.emailConfig.subject;
         subtaskData.emailBody = subtaskData.emailConfig.body;
+      } else {
+        subtaskData.emailConfig = null;
       }
       if (stepTaskType === "approval" || step.approvalRequired || step.isApprovalTask) {
         subtaskData.taskType = "approval";

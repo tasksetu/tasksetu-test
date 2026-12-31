@@ -7,6 +7,7 @@ import { OrganizationLicensePurchase } from '../modals/organizationLicensePurcha
 import { emailService } from '../services/emailService.js';               // ✅ NEW
 import { NotificationService } from '../services/notificationService.js'; // ✅ NEW
 import { TriggerEvent, EntityType, NotificationPriority, ChannelType } from '../modals/notificationModal.js'; // ✅ NEW
+import { syncUserStorageQuota } from '../services/storageQuotaService.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ✅ REAL IMPLEMENTATION: Trial/License Expiry Notification (replaces TODO)
@@ -222,6 +223,7 @@ export const startLicenseInstanceExpiryJob = () => {
                 'assigned_license.purchase_id': null
               }
             });
+            await syncUserStorageQuota(instance.assigned_to).catch(() => {});
             downgradedCount++;
           }
 
@@ -261,6 +263,7 @@ export const startLicenseInstanceExpiryJob = () => {
               'assigned_license.expiration_date': null
             }
           });
+          await syncUserStorageQuota(user._id).catch(() => {});
           directDowngradeCount++;
         }
         console.log(`✅ Downgraded ${directDowngradeCount} direct users to EXPLORE`);

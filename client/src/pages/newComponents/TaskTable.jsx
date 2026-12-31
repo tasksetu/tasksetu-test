@@ -79,21 +79,38 @@ const getApprovalTaskStatusInfo = (item, parentSubtasks = []) => {
       };
     }
     let sublist = parentSubtasks;
-    if ((!sublist || sublist.length === 0) && Array.isArray(item.parentTask?.subtasks)) {
+    if (
+      (!sublist || sublist.length === 0) &&
+      Array.isArray(item.parentTask?.subtasks)
+    ) {
       sublist = item.parentTask.subtasks;
     }
 
     let targetSt = null;
-    if (lastCycle.reinitiatedSubtaskId && Array.isArray(sublist) && sublist.length > 0) {
+    if (
+      lastCycle.reinitiatedSubtaskId &&
+      Array.isArray(sublist) &&
+      sublist.length > 0
+    ) {
       targetSt = sublist.find(
-        (st) => String(st._id || st.id || "") === String(lastCycle.reinitiatedSubtaskId)
+        (st) =>
+          String(st._id || st.id || "") ===
+          String(lastCycle.reinitiatedSubtaskId),
       );
     }
 
-    if (!targetSt && typeof item.contextTaskId === "object" && item.contextTaskId !== null) {
+    if (
+      !targetSt &&
+      typeof item.contextTaskId === "object" &&
+      item.contextTaskId !== null
+    ) {
       targetSt = item.contextTaskId;
     }
-    if (!targetSt && typeof item.contextTask === "object" && item.contextTask !== null) {
+    if (
+      !targetSt &&
+      typeof item.contextTask === "object" &&
+      item.contextTask !== null
+    ) {
       targetSt = item.contextTask;
     }
 
@@ -117,7 +134,7 @@ const getApprovalTaskStatusInfo = (item, parentSubtasks = []) => {
         (st) =>
           !st.isApprovalTask &&
           st.taskType !== "approval" &&
-          ["DONE", "COMPLETED"].includes(String(st.status || "").toUpperCase())
+          ["DONE", "COMPLETED"].includes(String(st.status || "").toUpperCase()),
       );
       if (completedContextSt) {
         return {
@@ -129,7 +146,9 @@ const getApprovalTaskStatusInfo = (item, parentSubtasks = []) => {
 
     // Whether targetSt is found in this user's visible list or not, as long as it's not resolved/completed, show Re-initiated (Cycle N)!
     return {
-      label: lastCycle?.cycleNumber ? `Re-initiated (Cycle ${lastCycle.cycleNumber})` : "Re-initiated",
+      label: lastCycle?.cycleNumber
+        ? `Re-initiated (Cycle ${lastCycle.cycleNumber})`
+        : "Re-initiated",
       color: "#d97706",
     };
   }
@@ -174,6 +193,7 @@ const TaskTable = React.memo(function TaskTable({
   handleMarkAsRisk,
   handleQuickMarkAsDone,
   handleDeleteTask,
+  handleBulkDeleteTasks,
   handleEditSubtask,
   handleDeleteSubtask,
   selectedTasks,
@@ -188,7 +208,7 @@ const TaskTable = React.memo(function TaskTable({
 }) {
   const truncateTitle = (title) => {
     if (!title) return "";
-    return title.length > 35 ? title.substring(0, 35) + "..." : title;
+    return title.length > 30 ? title.substring(0, 30) + "..." : title;
   };
 
   const MONTH_NAMES = [
@@ -345,13 +365,13 @@ const TaskTable = React.memo(function TaskTable({
                 >
                   {/* Task Title Cell */}
                   <TableCell
-                    className="px-6 py-1.5 text-nowrap w-[320px] min-w-[320px] max-w-[320px]"
+                    className="px-6 py-1.5 text-nowrap w-[320px] min-w-[320px] max-w-[320px] overflow-hidden"
                     style={{
                       borderLeft: `4px solid ${getTaskColorCode(task, companyStatuses)}`,
                     }}
                   >
-                    <div className="font-medium text-gray-900">
-                      <div className="flex items-center gap-2">
+                    <div className="font-medium text-gray-900 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         {/* Expand Button - Shows for Subtasks OR Recurring Instances */}
                         {(task.subtasks?.length > 0 ||
                           (task.hasRecurringInstances &&
@@ -361,7 +381,7 @@ const TaskTable = React.memo(function TaskTable({
                               e.stopPropagation();
                               handleToggleTaskExpansion(task.id);
                             }}
-                            className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800 cursor-pointer hover:bg-blue-200 gap-1"
+                            className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800 cursor-pointer hover:bg-blue-200 gap-1 shrink-0"
                             title={
                               expandedTasks.has(task.id) ? "Collapse" : "Expand"
                             }
@@ -479,7 +499,7 @@ const TaskTable = React.memo(function TaskTable({
                               </span>
                             )}
                             <span
-                              className="cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-all duration-200 inline-block flex-1 editable-task-title"
+                              className="cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-all duration-200 block min-w-0 flex-1 truncate editable-task-title"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 if (canEditTaskTitle(task, currentUser)) {
@@ -545,7 +565,10 @@ const TaskTable = React.memo(function TaskTable({
                   <TableCell className="px-6 py-1.5 text-nowrap text-left">
                     {task.isApprovalTask || task.taskType === "approval" ? (
                       (() => {
-                        const statusInfo = getApprovalTaskStatusInfo(task, task.subtasks);
+                        const statusInfo = getApprovalTaskStatusInfo(
+                          task,
+                          task.subtasks,
+                        );
                         return (
                           <span
                             className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium text-white shadow-sm"
@@ -728,6 +751,13 @@ const TaskTable = React.memo(function TaskTable({
                           )
                         }
                         onDelete={() => handleDeleteTask(task.id)}
+                        onDeleteMultiple={handleBulkDeleteTasks}
+                        recurringGroupTasks={
+                          task.hasRecurringInstances &&
+                          task.recurringInstances?.length > 0
+                            ? [...task.recurringInstances, task]
+                            : undefined
+                        }
                       />
                     </div>
                   </TableCell>
@@ -748,11 +778,11 @@ const TaskTable = React.memo(function TaskTable({
                         }
                       >
                         <TableCell
-                          className="px-6 py-1 w-[320px] min-w-[320px] max-w-[320px]"
+                          className="px-6 py-1 w-[320px] min-w-[320px] max-w-[320px] overflow-hidden"
                           style={{ borderLeft: "4px solid transparent" }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="flex items-center gap-2 pl-8">
+                          <div className="flex items-center gap-2 pl-8 min-w-0">
                             {subtask.taskType === "approval" ||
                             subtask.isApprovalTask ? (
                               <span
@@ -811,7 +841,7 @@ const TaskTable = React.memo(function TaskTable({
                               />
                             ) : (
                               <span
-                                className="font-medium text-gray-800 cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-all duration-200 inline-block flex-1"
+                                className="font-medium text-gray-800 cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-all duration-200 block min-w-0 flex-1 truncate"
                                 onClick={() => {
                                   if (canEditTaskTitle(subtask, currentUser)) {
                                     handleSubtaskTitleClick(
@@ -879,11 +909,16 @@ const TaskTable = React.memo(function TaskTable({
                             {subtask.isApprovalTask ||
                             subtask.taskType === "approval" ? (
                               (() => {
-                                const statusInfo = getApprovalTaskStatusInfo(subtask, task.subtasks);
+                                const statusInfo = getApprovalTaskStatusInfo(
+                                  subtask,
+                                  task.subtasks,
+                                );
                                 return (
                                   <span
                                     className="inline-flex items-center px-2.5 py-0.5 rounded-sm text-xs font-medium text-white shadow-sm"
-                                    style={{ backgroundColor: statusInfo.color }}
+                                    style={{
+                                      backgroundColor: statusInfo.color,
+                                    }}
                                   >
                                     {statusInfo.label}
                                   </span>
@@ -1085,21 +1120,21 @@ const TaskTable = React.memo(function TaskTable({
                         }
                       >
                         <TableCell
-                          className="px-6 py-1 w-[320px] min-w-[320px] max-w-[320px]"
+                          className="px-6 py-1 w-[320px] min-w-[320px] max-w-[320px] overflow-hidden"
                           style={{
                             borderLeft: `4px solid ${getTaskColorCode(instance, companyStatuses)}`,
                           }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="flex items-center gap-2 pl-8">
+                          <div className="flex items-center gap-2 pl-8 min-w-0">
                             <span
-                              className={`text-base ${isOverdue ? "text-red-400" : isDone ? "text-gray-400" : "text-blue-400"}`}
+                              className={`text-base shrink-0 ${isOverdue ? "text-red-400" : isDone ? "text-gray-400" : "text-blue-400"}`}
                             >
                               ↻
                             </span>
                             <CreatorRoleIcon task={instance} size="sm" />
                             <span
-                              className={`font-medium cursor-pointer hover:underline px-1 py-0.5 rounded
+                              className={`font-medium cursor-pointer hover:underline px-1 py-0.5 rounded block min-w-0 flex-1 truncate
                                 ${isOverdue ? "text-red-700" : isDone ? "text-gray-400 line-through" : "text-gray-800"}
                               `}
                               onClick={() =>
@@ -1284,6 +1319,11 @@ const TaskTable = React.memo(function TaskTable({
                                 )
                               }
                               onDelete={() => handleDeleteTask(instance.id)}
+                              onDeleteMultiple={handleBulkDeleteTasks}
+                              recurringGroupTasks={[
+                                ...(task.recurringInstances || []),
+                                task,
+                              ]}
                             />
                           </div>
                         </TableCell>

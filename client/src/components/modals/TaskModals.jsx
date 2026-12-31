@@ -1,8 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
-import { X, Trash2, Users, Clock, AlertTriangle, CheckCircle, ChevronDown } from 'lucide-react';
-import AssigneeSearchSelect from '../common/AssigneeSearchSelect';
-import { Button } from '@/components/ui/button';
+import React, { useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
+import {
+  X,
+  Trash2,
+  Users,
+  Clock,
+  AlertTriangle,
+  CheckCircle,
+  ChevronDown,
+  Repeat,
+} from "lucide-react";
+import AssigneeSearchSelect from "../common/AssigneeSearchSelect";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -70,41 +79,136 @@ const TASK_MODAL_SQUARE_CSS = `
 `;
 
 // Delete Modal
-export function DeleteTaskModal({ isOpen, onClose, onConfirm, task }) {
+export function DeleteTaskModal({
+  isOpen,
+  onClose,
+  onConfirm,
+  task,
+  recurringTasks = [],
+}) {
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Check if task has subtasks that block deletion
-  const DELETABLE_STATUSES = ['OPEN', 'ONHOLD', 'CANCELLED'];
-  const taskStatus = task?.status || '';
-  const isTaskStatusBlocked = taskStatus && !DELETABLE_STATUSES.includes(taskStatus);
-
   const subtasks = task?.subtasks || [];
-  const blockerSubtasks = subtasks.filter(
-    (st) => !st.isDeleted && !['ONHOLD', 'CANCELLED'].includes(st.status)
+  const activeSubtasks = subtasks.filter((st) => !st.isDeleted);
+  const subtasksCount = activeSubtasks.length;
+
+  const isRecurringTask = Boolean(
+    task?.isRecurring ||
+    task?.taskType === "recurring" ||
+    task?.isRecurringPattern ||
+    task?.isRecurringInstance ||
+    (Array.isArray(recurringTasks) && recurringTasks.length > 0),
   );
-  const hasBlockerSubtasks = blockerSubtasks.length > 0;
-  const canDelete = !isTaskStatusBlocked && !hasBlockerSubtasks;
+
+  // Deduplicate and sort recurring occurrences chronologically
+  const recurringOptions = useMemo(() => {
+    if (!isRecurringTask) return [];
+    const raw =
+      Array.isArray(recurringTasks) && recurringTasks.length > 0
+        ? recurringTasks
+        : task
+          ? [task, ...(task.recurringInstances || [])]
+          : [];
+    const map = new Map();
+    raw.forEach((item) => {
+      if (!item) return;
+      const itemId = String(item._id || item.id || "");
+      if (itemId && !map.has(itemId)) {
+        map.set(itemId, item);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => {
+      const dateA = a?.dueDate ? new Date(a.dueDate).getTime() : 0;
+      const dateB = b?.dueDate ? new Date(b.dueDate).getTime() : 0;
+      return dateA - dateB;
+    });
+  }, [isRecurringTask, recurringTasks, task]);
+
+  const showRecurringSection = isRecurringTask && recurringOptions.length > 0;
+  const currentTaskId = String(task?._id || task?.id || "");
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  useEffect(() => {
+    if (isOpen && currentTaskId) {
+      setSelectedIds([currentTaskId]);
+    } else if (!isOpen) {
+      setSelectedIds([]);
+    }
+  }, [isOpen, currentTaskId]);
+
+  const allSelected =
+    recurringOptions.length > 0 &&
+    recurringOptions.every((item) =>
+      selectedIds.includes(String(item._id || item.id)),
+    );
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(
+        recurringOptions.map((item) => String(item._id || item.id)),
+      );
+    }
+  };
+
+  const toggleSelectItem = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const formatDueDate = (dateValue) => {
+    if (!dateValue) return "No due date";
+    const d = new Date(dateValue);
+    if (Number.isNaN(d.getTime())) return "No due date";
+    return d.toLocaleDateString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+  };
+
+  const getStatusBadgeStyle = (status) => {
+    const s = String(status || "").toUpperCase();
+    if (s === "DONE" || s === "COMPLETED") return "bg-green-100 text-green-800";
+    if (s === "INPROGRESS") return "bg-blue-100 text-blue-800";
+    if (s === "ONHOLD") return "bg-amber-100 text-amber-800";
+    if (s === "CANCELLED") return "bg-red-100 text-red-800";
+    return "bg-gray-100 text-gray-700";
+  };
 
   const handleConfirm = async () => {
-    if (!isDeleting && canDelete) {
-      setIsDeleting(true);
-      try {
+    if (isDeleting) return;
+    if (showRecurringSection && selectedIds.length === 0) return;
+
+    setIsDeleting(true);
+    try {
+      if (showRecurringSection) {
+        await onConfirm(selectedIds);
+      } else {
         await onConfirm();
-        onClose();
-      } catch (error) {
-        console.error('Error in delete confirmation:', error);
-      } finally {
-        setIsDeleting(false);
       }
+      onClose();
+    } catch (error) {
+      console.error("Error in delete confirmation:", error);
+    } finally {
+      setIsDeleting(false);
     }
   };
 
   if (!isOpen) return null;
 
   return createPortal(
-    <div className="modal-overlay task-modals-square" style={{ zIndex: 999999 }}>
+    <div
+      className="modal-overlay task-modals-square"
+      style={{ zIndex: 999999 }}
+    >
       <style>{TASK_MODAL_SQUARE_CSS}</style>
-      <div className="modal-container">
+      <div
+        className="modal-container"
+        style={showRecurringSection ? { maxWidth: "560px" } : undefined}
+      >
         <div className="modal-header border-b border-gray-200 bg-transparent text-gray-800">
           <div className="modal-title-section">
             <div className="modal-icon text-red-600 bg-red-50">
@@ -112,87 +216,141 @@ export function DeleteTaskModal({ isOpen, onClose, onConfirm, task }) {
             </div>
             <div>
               <h3 className="text-gray-900 font-medium">Delete Task</h3>
-              <p className="text-gray-500 text-xs">Permanently remove this task</p>
+              <p className="text-gray-500 text-xs">
+                {showRecurringSection
+                  ? "Select one or more recurring tasks to delete"
+                  : "Permanently remove this task"}
+              </p>
             </div>
           </div>
-          <Button variant="ghost" size="icon" className="modal-close text-gray-400 hover:text-gray-600" onClick={onClose}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="modal-close text-gray-400 hover:text-gray-600"
+            onClick={onClose}
+          >
             <X size={20} />
           </Button>
         </div>
 
-        <div className="p-6">
-          {cannotDelete ? (
-            <div className="subtask-warning-box" style={{
-              backgroundColor: '#fef2f2',
-              border: '1px solid #fecaca',
-              borderRadius: '0.375rem',
-              padding: '1rem',
-            }}>
-              <div className="flex items-start gap-3">
-                <div className="warning-icon">
-                  <AlertTriangle size={16} />
+        <div className="p-6 space-y-4">
+          <div className="space-y-3">
+            <p className="text-gray-700">
+              Are you sure you want to delete{" "}
+              <strong className="text-gray-900">{task?.title}</strong>?
+            </p>
+
+            {showRecurringSection && (
+              <div className="border border-gray-200 rounded-sm bg-gray-50/70 overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-gray-100/80 border-b border-gray-200">
+                  <div className="flex items-center gap-2">
+                    <Repeat size={14} className="text-blue-600" />
+                    <span className="text-xs font-semibold text-gray-800">
+                      Recurring Tasks ({selectedIds.length} of{" "}
+                      {recurringOptions.length} selected)
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-blue-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleSelectAll}
+                      className="h-3.5 w-3.5 rounded-sm border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    Select All
+                  </label>
                 </div>
-                <div>
-                  <p className="warning-title" style={{ color: '#dc2626' }}>Cannot Delete Task</p>
-                  <p className="mb-2">The following subtask(s) are preventing deletion because their status is not ONHOLD or CANCELLED:</p>
-                  <ul style={{ listStyle: 'disc', paddingLeft: '1.2rem', margin: '0.5rem 0' }}>
-                    {blockerSubtasks.map((st, idx) => (
-                      <li key={st._id || st.id || idx} style={{ color: '#991b1b', fontSize: '0.875rem' }}>
-                        <strong>{st.title}</strong> — <span style={{
-                          display: 'inline-block',
-                          padding: '1px 8px',
-                          borderRadius: '0.125rem',
-                          fontSize: '0.75rem',
-                          fontWeight: 600,
-                          backgroundColor: st.status === 'INPROGRESS' ? '#dbeafe' : st.status === 'DONE' ? '#dcfce7' : '#f3f4f6',
-                          color: st.status === 'INPROGRESS' ? '#1e40af' : st.status === 'DONE' ? '#166534' : '#374151',
-                        }}>{st.status}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p style={{ color: '#b91c1c', fontSize: '0.8125rem', marginTop: '0.5rem', fontStyle: 'italic' }}>
-                    Only open subtasks can be deleted. Please put these subtasks ON HOLD or CANCEL them first.
-                  </p>
+
+                <div className="max-h-52 overflow-y-auto divide-y divide-gray-100 bg-white">
+                  {recurringOptions.map((item, idx) => {
+                    const itemId = String(item._id || item.id);
+                    const isChecked = selectedIds.includes(itemId);
+                    const isCurrent = itemId === currentTaskId;
+                    return (
+                      <label
+                        key={itemId}
+                        className={`flex items-center justify-between gap-3 px-3 py-2 cursor-pointer transition-colors ${
+                          isChecked ? "bg-red-50/60" : "hover:bg-gray-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleSelectItem(itemId)}
+                            className="h-4 w-4 rounded-sm border-gray-300 text-red-600 focus:ring-red-500 shrink-0 cursor-pointer"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-medium text-gray-800 truncate">
+                                {item.title}
+                              </span>
+                              <span className="text-xs text-blue-600 font-medium">
+                                #{item.instanceNumber || idx + 1}
+                              </span>
+                              {isCurrent && (
+                                <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-sm bg-blue-100 text-blue-700">
+                                  Current
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-gray-500">
+                              Due: {formatDueDate(item.dueDate)}
+                              {item.assignee ? ` · ${item.assignee}` : ""}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-sm shrink-0 ${getStatusBadgeStyle(item.status)}`}
+                        >
+                          {item.status || "OPEN"}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
+            )}
+
+            <div className="bg-red-50 border border-red-200 rounded-sm p-3 text-xs text-red-700 space-y-1">
+              {subtasksCount > 0 && (
+                <p>• {subtasksCount} subtask(s) will be deleted</p>
+              )}
+              <p>All linked forms and files will also be deleted.</p>
+              <p className="mt-2 font-semibold text-red-600">
+                ⚠️ This action is irreversible.
+              </p>
             </div>
-          ) : (
-            <div className="space-y-3">
-              <p className="text-gray-700">Are you sure you want to delete <strong className="text-gray-900">{task?.title}</strong>?</p>
-              <div className="bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-700 space-y-1">
-                {subtasksCount > 0 && (
-                  <p>• {subtasksCount} subtask(s) will be deleted</p>
-                )}
-                <p>All linked forms and files will also be deleted.</p>
-                <p className="mt-2 font-semibold text-red-600">⚠️ This action is irreversible.</p>
-              </div>
-            </div>
-          )}
+          </div>
         </div>
 
         <div className="modal-actions flex justify-between">
-          <Button variant="outline" className="h-8" onClick={onClose}>Cancel</Button>
-          {canDelete && (
-            <Button
-              variant="destructive"
-              className="h-8"
-              onClick={handleConfirm}
-              disabled={isDeleting}
-            >
-              {isDeleting ? (
-                <>
-                  <span className="animate-spin mr-1">⏳</span>
-                  Deleting...
-                </>
-              ) : (
-                'Delete Task'
-              )}
-            </Button>
-          )}
+          <Button variant="outline" className="h-8" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            className="h-8"
+            onClick={handleConfirm}
+            disabled={
+              isDeleting || (showRecurringSection && selectedIds.length === 0)
+            }
+          >
+            {isDeleting ? (
+              <>
+                <span className="animate-spin mr-1">⏳</span>
+                Deleting...
+              </>
+            ) : showRecurringSection && selectedIds.length > 1 ? (
+              `Delete Selected (${selectedIds.length})`
+            ) : (
+              "Delete Task"
+            )}
+          </Button>
         </div>
       </div>
     </div>,
-    document.body
+    document.body,
   );
 }
 
@@ -212,8 +370,12 @@ export function ReassignTaskModal({ isOpen, onClose, onConfirm, task }) {
   const handleConfirm = () => {
     if (selectedAssignee) {
       const assigneeObj = {
-        assigneeId: selectedAssignee.value || selectedAssignee._id || selectedAssignee.id,
-        assigneeName: selectedAssignee.label || selectedAssignee.name || `${selectedAssignee.firstName || ''} ${selectedAssignee.lastName || ''}`.trim()
+        assigneeId:
+          selectedAssignee.value || selectedAssignee._id || selectedAssignee.id,
+        assigneeName:
+          selectedAssignee.label ||
+          selectedAssignee.name ||
+          `${selectedAssignee.firstName || ""} ${selectedAssignee.lastName || ""}`.trim(),
       };
       onConfirm(assigneeObj);
       onClose();
@@ -236,7 +398,12 @@ export function ReassignTaskModal({ isOpen, onClose, onConfirm, task }) {
               <p className="text-gray-500 text-xs">Change task assignee</p>
             </div>
           </div>
-          <Button variant="ghost" size="icon" className="modal-close text-gray-400 hover:text-gray-600" onClick={onClose}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="modal-close text-gray-400 hover:text-gray-600"
+            onClick={onClose}
+          >
             <X size={20} />
           </Button>
         </div>
@@ -256,7 +423,9 @@ export function ReassignTaskModal({ isOpen, onClose, onConfirm, task }) {
         </div>
 
         <div className="modal-actions flex justify-between">
-          <Button variant="outline" className="h-8" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" className="h-8" onClick={onClose}>
+            Cancel
+          </Button>
           <Button
             variant="primary"
             className="h-8"
@@ -438,7 +607,8 @@ export function MarkRiskModal({ isOpen, onClose, onConfirm, task }) {
             <span>Mark Task as At Risk: {task?.title}</span>
           </DialogTitle>
           <p className="text-xs text-gray-500 font-normal">
-            Flag this task as at-risk and describe potential blockers or concerns.
+            Flag this task as at-risk and describe potential blockers or
+            concerns.
           </p>
         </DialogHeader>
 
@@ -449,7 +619,10 @@ export function MarkRiskModal({ isOpen, onClose, onConfirm, task }) {
             <Label className="text-xs font-semibold text-gray-700 uppercase tracking-wider">
               Risk Level <span className="text-red-500">*</span>
             </Label>
-            <Select value={riskLevel} onValueChange={(val) => setRiskLevel(val)}>
+            <Select
+              value={riskLevel}
+              onValueChange={(val) => setRiskLevel(val)}
+            >
               <SelectTrigger className="w-full bg-white border-gray-300 text-gray-900 focus:border-amber-500 focus:ring-amber-500 text-sm h-8">
                 <SelectValue placeholder="Select risk level" />
               </SelectTrigger>
@@ -519,15 +692,15 @@ export function MarkRiskModal({ isOpen, onClose, onConfirm, task }) {
 
 // Mitigation Modal (Mark as Mitigated)
 export function MitigationModal({ isOpen, onClose, onConfirm, task }) {
-  const [mitigationReason, setMitigationReason] = useState('');
+  const [mitigationReason, setMitigationReason] = useState("");
 
   const handleConfirm = () => {
     if (!mitigationReason.trim()) {
-      alert('Please enter a mitigation reason');
+      alert("Please enter a mitigation reason");
       return;
     }
     onConfirm(mitigationReason);
-    setMitigationReason('');
+    setMitigationReason("");
     onClose();
   };
 
@@ -540,9 +713,16 @@ export function MitigationModal({ isOpen, onClose, onConfirm, task }) {
         <div className="modal-header mitigation-header border-b border-gray-200 bg-transparent text-gray-800">
           <div className="modal-title-section flex items-center gap-2">
             <CheckCircle size={24} className="text-emerald-600 shrink-0" />
-            <h4 className="text-lg font-medium text-gray-900">Mark as Mitigated: {task?.title}</h4>
+            <h4 className="text-lg font-medium text-gray-900">
+              Mark as Mitigated: {task?.title}
+            </h4>
           </div>
-          <Button variant="ghost" size="icon" className="modal-close text-gray-400 hover:text-gray-600" onClick={onClose}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="modal-close text-gray-400 hover:text-gray-600"
+            onClick={onClose}
+          >
             <X size={20} />
           </Button>
         </div>
@@ -550,7 +730,9 @@ export function MitigationModal({ isOpen, onClose, onConfirm, task }) {
         <div className="p-[2rem] overflow-hidden">
           <div className="mitigation-form space-y-3">
             <div className="form-group">
-              <label className="block text-sm font-medium text-gray-700 mb-2">Mitigation Reason / Resolution Note:</label>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Mitigation Reason / Resolution Note:
+              </label>
               <textarea
                 value={mitigationReason}
                 onChange={(e) => setMitigationReason(e.target.value)}
@@ -566,7 +748,13 @@ export function MitigationModal({ isOpen, onClose, onConfirm, task }) {
         </div>
 
         <div className="modal-actions flex flex-col gap-2.5 p-5 bg-gray-50/50 border-t border-gray-100">
-          <Button variant="outline" className="w-full h-10 bg-white border-gray-300 hover:bg-gray-50 text-gray-700 font-medium rounded-md" onClick={onClose}>Cancel</Button>
+          <Button
+            variant="outline"
+            className="w-full h-10 bg-white border-gray-300 hover:bg-gray-50 text-gray-700 font-medium rounded-md"
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
           <Button
             className="w-full h-10 bg-[#68d391] hover:bg-emerald-600 text-white font-medium rounded-md disabled:opacity-50"
             onClick={handleConfirm}
@@ -586,11 +774,13 @@ export function MarkDoneModal({ isOpen, onClose, onConfirm, task }) {
   const allSubtasks = task?.subtasks || [];
 
   // Filter incomplete and completed subtasks
-  const incompleteSubtasks = allSubtasks.filter(st =>
-    st.status && !['completed', 'done'].includes(st.status.toLowerCase())
+  const incompleteSubtasks = allSubtasks.filter(
+    (st) =>
+      st.status && !["completed", "done"].includes(st.status.toLowerCase()),
   );
-  const completedSubtasks = allSubtasks.filter(st =>
-    st.status && ['completed', 'done'].includes(st.status.toLowerCase())
+  const completedSubtasks = allSubtasks.filter(
+    (st) =>
+      st.status && ["completed", "done"].includes(st.status.toLowerCase()),
   );
 
   const hasIncompleteSubtasks = incompleteSubtasks.length > 0;
@@ -603,15 +793,25 @@ export function MarkDoneModal({ isOpen, onClose, onConfirm, task }) {
   if (!isOpen) return null;
 
   return createPortal(
-    <div className="modal-overlay task-modals-square" style={{ zIndex: 999999 }}>
+    <div
+      className="modal-overlay task-modals-square"
+      style={{ zIndex: 999999 }}
+    >
       <style>{TASK_MODAL_SQUARE_CSS}</style>
       <div className="modal-container">
         <div className="modal-header done-header border-b border-gray-200 bg-transparent text-gray-800">
           <div className="modal-title-section flex items-center gap-2">
             <CheckCircle size={24} className="text-emerald-600 shrink-0" />
-            <h4 className="text-lg font-medium text-gray-900">Mark this task complete</h4>
+            <h4 className="text-lg font-medium text-gray-900">
+              Mark this task complete
+            </h4>
           </div>
-          <Button variant="ghost" size="icon" className="modal-close text-gray-400 hover:text-gray-600" onClick={onClose}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="modal-close text-gray-400 hover:text-gray-600"
+            onClick={onClose}
+          >
             <X size={20} />
           </Button>
         </div>
@@ -621,12 +821,18 @@ export function MarkDoneModal({ isOpen, onClose, onConfirm, task }) {
             <div className="incomplete-subtasks">
               <div className="warning-section">
                 <AlertTriangle size={20} className="warning-icon" />
-                <p>This task has {incompleteSubtasks.length} incomplete subtask(s):</p>
+                <p>
+                  This task has {incompleteSubtasks.length} incomplete
+                  subtask(s):
+                </p>
               </div>
 
               <div className="subtasks-list">
-                {incompleteSubtasks.map(subtask => (
-                  <div key={subtask._id || subtask.id} className="subtask-item incomplete">
+                {incompleteSubtasks.map((subtask) => (
+                  <div
+                    key={subtask._id || subtask.id}
+                    className="subtask-item incomplete"
+                  >
                     <span className="subtask-status">{subtask.status}</span>
                     <span className="subtask-title">{subtask.title}</span>
                   </div>
@@ -634,20 +840,31 @@ export function MarkDoneModal({ isOpen, onClose, onConfirm, task }) {
               </div>
 
               <p className="completion-note text-red-600 font-medium">
-                You must complete all subtasks before you can mark this task as done.
+                You must complete all subtasks before you can mark this task as
+                done.
               </p>
             </div>
           ) : (
             <div className="all-subtasks-complete">
               <div className="success-section">
-                <CheckCircle size={20} className="success-icon text-emerald-600 shrink-0" />
-                <p>{completedSubtasks.length > 0 ? 'All subtasks have been completed:' : 'No subtasks for this task.'}</p>
+                <CheckCircle
+                  size={20}
+                  className="success-icon text-emerald-600 shrink-0"
+                />
+                <p>
+                  {completedSubtasks.length > 0
+                    ? "All subtasks have been completed:"
+                    : "No subtasks for this task."}
+                </p>
               </div>
 
               {completedSubtasks.length > 0 && (
                 <div className="subtasks-list">
-                  {completedSubtasks.map(subtask => (
-                    <div key={subtask._id || subtask.id} className="subtask-item completed">
+                  {completedSubtasks.map((subtask) => (
+                    <div
+                      key={subtask._id || subtask.id}
+                      className="subtask-item completed"
+                    >
                       <CheckCircle size={16} className="check-icon" />
                       <span className="subtask-title">{subtask.title}</span>
                     </div>
@@ -659,19 +876,24 @@ export function MarkDoneModal({ isOpen, onClose, onConfirm, task }) {
         </div>
 
         <div className="modal-actions flex justify-between">
-          <Button variant="outline" className="h-8" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" className="h-8" onClick={onClose}>
+            Cancel
+          </Button>
           <Button
             variant="success"
             className="h-8"
             onClick={handleConfirm}
             disabled={hasIncompleteSubtasks}
-            style={{ opacity: hasIncompleteSubtasks ? 0.5 : 1, cursor: hasIncompleteSubtasks ? 'not-allowed' : 'pointer' }}
+            style={{
+              opacity: hasIncompleteSubtasks ? 0.5 : 1,
+              cursor: hasIncompleteSubtasks ? "not-allowed" : "pointer",
+            }}
           >
             Complete
           </Button>
         </div>
       </div>
     </div>,
-    document.body
+    document.body,
   );
 }

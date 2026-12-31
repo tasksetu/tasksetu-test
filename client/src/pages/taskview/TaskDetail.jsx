@@ -74,6 +74,7 @@ import SubtaskForm from "../../components/forms/SubtaskForm";
 import FormSubmissionsModal from "../../components/forms/FormSubmissionsModal";
 import FormSubmissionModal from "../../components/forms/FormSubmissionModal";
 import SafeHtml, { stripHtmlToText } from "../../components/common/SafeHtml";
+import { hasPopulatedEmailConfig } from "../../utils/taskHelpers";
 import "../../components/forms/FormsStyles.css";
 import {
   ReassignTaskModal,
@@ -769,7 +770,9 @@ export default function TaskDetail({ taskId: propTaskId, onClose }) {
             title: subtask.title,
             description: subtask.description,
             taskType: subtask.taskType || "regular",
-            emailConfig: subtask.emailConfig || null,
+            emailConfig: hasPopulatedEmailConfig(subtask.emailConfig)
+              ? subtask.emailConfig
+              : null,
             attachments: subtask.attachments || [],
             status: subtask.status?.toUpperCase() || "TODO",
             priority: subtask.priority || "medium",
@@ -818,7 +821,9 @@ export default function TaskDetail({ taskId: propTaskId, onClose }) {
           taskTypeAdvanced: taskData.taskTypeAdvanced || "simple",
           mainTaskType: taskData.mainTaskType || "regular",
           emailConfig:
-            taskData.emailConfig ||
+            (hasPopulatedEmailConfig(taskData.emailConfig)
+              ? taskData.emailConfig
+              : null) ||
             (taskData.emailSubject ||
             taskData.emailBody ||
             taskData.emailRecipients?.length > 0

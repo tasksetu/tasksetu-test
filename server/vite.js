@@ -69,6 +69,10 @@ export async function setupVite(app, server) {
           `src="/src/main.jsx?v=${nanoid()}"`,
         );
         const page = await vite.transformIndexHtml(url, template);
+        const cleanPath = (req.path || "").replace(/\/+$/, "") || "/";
+        if (cleanPath === "/verify" || cleanPath === "/registration-success") {
+          res.setHeader("Referrer-Policy", "no-referrer");
+        }
         res.status(200).set({ "Content-Type": "text/html" }).end(page);
       } catch (e) {
         vite.ssrFixStacktrace(e);
@@ -90,7 +94,11 @@ export function serveStatic(app) {
   app.use(express.static(distPath));
 
   // fall through to index.html if the file doesn't exist
-  app.use("*", (_req, res) => {
+  app.use("*", (req, res) => {
+    const cleanPath = (req.path || "").replace(/\/+$/, "") || "/";
+    if (cleanPath === "/verify" || cleanPath === "/registration-success") {
+      res.setHeader("Referrer-Policy", "no-referrer");
+    }
     res.sendFile(path.resolve(distPath, "index.html"));
   });
 }

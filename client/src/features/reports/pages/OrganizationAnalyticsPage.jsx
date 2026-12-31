@@ -13,7 +13,9 @@ import {
   Calendar,
   Loader,
   Award,
+  Workflow,
 } from "lucide-react";
+import ProcessBuilderAnalyticsReport from "./ProcessBuilderAnalyticsReport";
 import {
   KPICard,
   TaskLineChart,
@@ -32,6 +34,7 @@ import {
   useRecurringTaskAdherenceReport,
   useQuickTaskConversionReport,
   useTaskCompletionStatusReport,
+  useProcessBuilderReport,
 } from "../hooks/useReports";
 import { exportReport } from "../utils/exportUtils";
 import useLicense from "../../../hooks/useLicense";
@@ -115,6 +118,11 @@ const OrganizationAnalyticsPage = () => {
     useExternalFilters: true,
   });
 
+  const processBuilderReport = useProcessBuilderReport(filters, {
+    enabled: activeTab === "processbuilder",
+    useExternalFilters: true,
+  });
+
   // Map active report based on current tab for top-level state (license, loading, error)
   const activeReport =
     activeTab === "completion"
@@ -133,7 +141,9 @@ const OrganizationAnalyticsPage = () => {
                   ? recurringReport
                   : activeTab === "quicktasks"
                     ? quickTaskReport
-                    : overviewReport;
+                    : activeTab === "processbuilder"
+                      ? processBuilderReport
+                      : overviewReport;
 
   const { data, loading, error, license: licenseInfo } = activeReport;
 
@@ -262,6 +272,12 @@ const OrganizationAnalyticsPage = () => {
       label: "Activity",
       icon: UserCheck,
       reportId: "activity-engagement",
+    },
+    {
+      id: "processbuilder",
+      label: "Process Builder",
+      icon: Workflow,
+      reportId: "process-builder",
     },
   ];
 
@@ -1029,6 +1045,16 @@ const OrganizationAnalyticsPage = () => {
         return renderQuickTasksTab();
       case "activity":
         return renderActivityTab();
+      case "processbuilder":
+        return (
+          <ProcessBuilderAnalyticsReport
+            data={processBuilderReport.data}
+            loading={processBuilderReport.loading}
+            filters={filters}
+            licenseInfo={processBuilderReport.license}
+            error={processBuilderReport.error}
+          />
+        );
       default:
         return renderCompletionTab();
     }
@@ -2375,7 +2401,7 @@ const OrganizationAnalyticsPage = () => {
                   Analytics And Reports
                 </h1>
                 <p className="mt-0 text-sm text-blue-600">
-                  Comprehensive task management insights across all 8 key reports
+                  Comprehensive task management insights across all {tabs.length || 9} key reports
                 </p>
               </div>
               <button

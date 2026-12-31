@@ -1086,6 +1086,18 @@ export class MongoStorage {
     return await Task.findByIdAndDelete(id);
   }
 
+  /**
+   * Direct MongoDB lookup to verify a task's persisted state (e.g., after soft-delete).
+   */
+  async directTaskCheck(id) {
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return null;
+    }
+    return await Task.findById(id)
+      .select("_id title isDeleted deletedBy deletedAt updatedAt status")
+      .lean();
+  }
+
   // Task Status operations
   async createTaskStatus(statusData) {
     const status = new TaskStatus(statusData);
@@ -2503,6 +2515,28 @@ export class MongoStorage {
     });
   }
 
+  // Atomically activate a user on first-time email verification
+  async activateVerifiedUser(userId, token, passwordHash) {
+    return await User.findOneAndUpdate(
+      {
+        _id: userId,
+        emailVerificationToken: token,
+        emailVerificationExpires: { $gt: new Date() },
+        emailVerified: { $ne: true },
+      },
+      {
+        $set: {
+          passwordHash,
+          status: "active",
+          emailVerified: true,
+          emailVerificationToken: null,
+          emailVerificationExpires: null,
+        },
+      },
+      { new: true },
+    );
+  }
+
   // Get organization users with detailed info
   async getOrganizationUsersDetailed(organizationId) {
     return await User.find({ organization_id: organizationId })
@@ -2518,6 +2552,33 @@ export class MongoStorage {
   //   const task = new Task(taskData);
   //   return await task.save();
   // }
+
+  /**
+   * Clear spurious empty Mongoose default emailConfig objects on non-email tasks/subtasks.
+   */
+  sanitizeEmptyEmailConfig(doc) {
+    if (!doc || !doc.emailConfig) return doc;
+    const isEmail =
+      String(doc.taskType || "").toLowerCase() === "email" ||
+      String(doc.subtaskType || "").toLowerCase() === "email" ||
+      doc.classification === "EMAIL";
+    if (isEmail) return doc;
+
+    const cfg = doc.emailConfig;
+    const hasEmailContent = Boolean(
+      (cfg.subject && String(cfg.subject).trim() !== "") ||
+        (cfg.body && String(cfg.body).trim() !== "") ||
+        (Array.isArray(cfg.recipients) && cfg.recipients.length > 0) ||
+        (Array.isArray(cfg.variables) && cfg.variables.length > 0) ||
+        cfg.attachedFormId ||
+        cfg.lastSentAt ||
+        cfg.sendCount > 0,
+    );
+    if (!hasEmailContent) {
+      doc.emailConfig = null;
+    }
+    return doc;
+  }
 
   async getTaskById(id) {
     const task = await Task.findById(id)
@@ -2620,8 +2681,10 @@ export class MongoStorage {
             };
           });
         }
-        return subtaskObj;
+        return this.sanitizeEmptyEmailConfig(subtaskObj);
       });
+
+      this.sanitizeEmptyEmailConfig(taskObj);
 
       taskObj.subtasks = formattedSubtasks;
       // Normalize collaborators on the parent task as well (return id + name/email)
